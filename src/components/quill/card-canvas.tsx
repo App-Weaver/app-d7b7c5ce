@@ -61,10 +61,38 @@ interface PinchZoomState {
   origTiltY: number;
 }
 
-const MAX_TILT_DEG = 15;
+const MAX_TILT_DEG = 45;
 
 function clampTilt(deg: number): number {
   return Math.max(-MAX_TILT_DEG, Math.min(MAX_TILT_DEG, deg));
+}
+
+function getTrashZoneElement(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  return document.querySelector<HTMLElement>('[data-quill-trash-zone="true"]');
+}
+
+function isClientPointOverTrash(clientX: number, clientY: number): boolean {
+  const el = getTrashZoneElement();
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  const pad = 20;
+  return (
+    clientX >= r.left - pad &&
+    clientX <= r.right + pad &&
+    clientY >= r.top - pad &&
+    clientY <= r.bottom + pad
+  );
+}
+
+function setTrashHoverState(active: boolean) {
+  const el = getTrashZoneElement();
+  if (!el) return;
+  if (active) {
+    el.setAttribute("data-trash-hover", "true");
+  } else {
+    el.removeAttribute("data-trash-hover");
+  }
 }
 
 function springMorphEase(u: number): number {
@@ -120,6 +148,7 @@ export function CardCanvas({
   const selectHintSlot = useQuillStore((s) => s.selectHintSlot);
   const selectCoil = useQuillStore((s) => s.selectCoil);
   const updateCoil = useQuillStore((s) => s.updateCoil);
+  const removeCoil = useQuillStore((s) => s.removeCoil);
   const lockCoilToSlot = useQuillStore((s) => s.lockCoilToSlot);
   const setMismatchPill = useQuillStore((s) => s.setMismatchPill);
 
@@ -631,7 +660,7 @@ export function CardCanvas({
       const nextPanX = startRelX - (startRelX - pz.origPanX) * ratio;
       const nextPanY = startRelY - (startRelY - pz.origPanY) * ratio;
 
-      const tiltSensitivity = 0.14;
+      const tiltSensitivity = 0.22;
       const nextTiltY = clampTilt(pz.origTiltY + (curMidX - pz.startMidX) * tiltSensitivity);
       const nextTiltX = clampTilt(pz.origTiltX - (curMidY - pz.startMidY) * tiltSensitivity);
       setView(clampView(nextPanX, nextPanY, nextZoom, nextTiltX, nextTiltY));
@@ -665,6 +694,8 @@ export function CardCanvas({
     const pt = toNormalized(e.clientX, e.clientY);
 
     if (drag.mode === "move" && drag.coilId) {
+      const overTrash = isClientPointOverTrash(e.clientX, e.clientY);
+      setTrashHoverState(overTrash);
       const touchLiftY = drag.isTouch ? -38 / pt.rectH : 0;
       const dx = (e.clientX - drag.startClientX) / pt.rectW;
       const dy = (e.clientY - drag.startClientY) / pt.rectH;
@@ -717,6 +748,15 @@ export function CardCanvas({
     }
 
     if (!drag.coilId) return;
+    setTrashHoverState(false);
+
+    // Dropped onto the trash icon -> throw coil away!
+    if (drag.mode === "move" && isClientPointOverTrash(e.clientX, e.clientY)) {
+      removeCoil(drag.coilId, !isFreeform);
+      quillAudio.playMismatchTap();
+      return;
+    }
+
     const latestCoils = isFreeform
       ? useQuillStore.getState().freeformCoils
       : useQuillStore.getState().placedCoils;

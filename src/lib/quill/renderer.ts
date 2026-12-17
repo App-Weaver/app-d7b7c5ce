@@ -466,32 +466,34 @@ export function drawQuilledCoil(
     ctx.stroke();
     ctx.restore();
 
-    // Crisp clockwise rotate arrow icon inside the knob (properly tangent arrowhead)
-    const iconR = knobR * 0.48;
-    const startAng = -Math.PI * 0.65;
-    const endAng = Math.PI * 0.72;
+    // Crisp clockwise rotate icon (240° arc + filled triangular arrowhead aligned along tangent)
+    const iconR = knobR * 0.52;
+    const startAng = -Math.PI * 0.85;
+    const endAng = Math.PI * 0.45;
     ctx.strokeStyle = "#FFFBEB";
-    ctx.lineWidth = Math.max(1.6, 1.8 * pxScale);
+    ctx.lineWidth = Math.max(1.5, 1.75 * pxScale);
     ctx.lineCap = "round";
-    ctx.lineJoin = "round";
     ctx.beginPath();
     ctx.arc(kx, ky, iconR, startAng, endAng);
     ctx.stroke();
 
-    // Tangent arrowhead at endAng pointing along clockwise tangent (-sin, cos)
+    // Filled triangular arrowhead at endAng pointing cleanly along clockwise tangent (-sin, cos)
+    const tipDist = 2.6 * pxScale;
+    const baseBack = 1.6 * pxScale;
+    const wing = 2.6 * pxScale;
     const ax = kx + Math.cos(endAng) * iconR;
     const ay = ky + Math.sin(endAng) * iconR;
     const tx = -Math.sin(endAng);
     const ty = Math.cos(endAng);
     const nx = Math.cos(endAng);
     const ny = Math.sin(endAng);
-    const headLen = 3.2 * pxScale;
-    const headWing = 2.4 * pxScale;
+    ctx.fillStyle = "#FFFBEB";
     ctx.beginPath();
-    ctx.moveTo(ax - tx * headLen + nx * headWing, ay - ty * headLen + ny * headWing);
-    ctx.lineTo(ax, ay);
-    ctx.lineTo(ax - tx * headLen - nx * headWing, ay - ty * headLen - ny * headWing);
-    ctx.stroke();
+    ctx.moveTo(ax + tx * tipDist, ay + ty * tipDist);
+    ctx.lineTo(ax - tx * baseBack + nx * wing, ay - ty * baseBack + ny * wing);
+    ctx.lineTo(ax - tx * baseBack - nx * wing, ay - ty * baseBack - ny * wing);
+    ctx.closePath();
+    ctx.fill();
 
     if (meta.symmetryFold === 2) {
       ctx.fillStyle = "rgba(180, 83, 9, 0.4)";

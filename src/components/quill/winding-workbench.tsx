@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { RotateCcw, RotateCw, Trash2, Undo2, Sparkles } from "lucide-react";
+import { RotateCcw, RotateCw, Trash2, Sparkles } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
 import { getPaperColor, PAPER_COLORS, SHAPE_LIST } from "@/lib/quill/colors";
 import {
@@ -56,7 +56,6 @@ export function WindingWorkbench({
   const selectedCoilId = useQuillStore((s) => s.selectedCoilId);
   const placedCoils = useQuillStore((s) => s.placedCoils);
   const freeformCoils = useQuillStore((s) => s.freeformCoils);
-  const undoStack = useQuillStore((s) => s.undoStack);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const coilPadSide = useQuillStore((s) => s.coilPadSide);
   const comboStreak = useQuillStore((s) => s.comboStreak);
@@ -71,7 +70,6 @@ export function WindingWorkbench({
   const setMismatchPill = useQuillStore((s) => s.setMismatchPill);
   const nudgeSelectedAngle = useQuillStore((s) => s.nudgeSelectedAngle);
   const removeCoil = useQuillStore((s) => s.removeCoil);
-  const undo = useQuillStore((s) => s.undo);
 
   const isFreeform = activeView === "freeform";
   const card = getActiveCard();
@@ -90,18 +88,20 @@ export function WindingWorkbench({
     Math.round(((workbench.radius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100),
   );
 
-  // Dragging rolled coil directly from workbench onto card canvas
+  // Dragging rolled coil directly from workbench onto card canvas or trash icon
   const [dragGhost, setDragGhost] = useState<{
     x: number;
     y: number;
     pointerId: number;
     isTouch: boolean;
     overCard: boolean;
+    overTrash: boolean;
   } | null>(null);
   const isDraggingRef = useRef(false);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ghostCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const trashBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // 4-state rAF simulation state (idle -> winding -> settling -> ready)
   const simRef = useRef<{
@@ -556,6 +556,18 @@ export function WindingWorkbench({
     );
   };
 
+  const isPointOverTrash = (clientX: number, clientY: number) => {
+    const rect = trashBtnRef.current?.getBoundingClientRect();
+    if (!rect) return false;
+    const pad = 20;
+    return (
+      clientX >= rect.left - pad &&
+      clientX <= rect.right + pad &&
+      clientY >= rect.top - pad &&
+      clientY <= rect.bottom + pad
+    );
+  };
+
   // Pad pointer handlers driving idle -> winding -> settling -> ready & drag-to-card
   const padDownPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const padPointerModeRef = useRef<"roll" | "maybe_drag" | "drag" | null>(null);
@@ -593,21 +605,25 @@ export function WindingWorkbench({
       if (dist > 4) {
         padPointerModeRef.current = "drag";
         isDraggingRef.current = true;
+        const overTrash = isPointOverTrash(e.clientX, e.clientY);
         setDragGhost({
           x: e.clientX,
           y: e.clientY,
           pointerId: e.pointerId,
           isTouch,
-          overCard: isPointOverCard(e.clientX, e.clientY),
+          overCard: !overTrash && isPointOverCard(e.clientX, e.clientY),
+          overTrash,
         });
       }
     } else if (padPointerModeRef.current === "drag") {
+      const overTrash = isPointOverTrash(e.clientX, e.clientY);
       setDragGhost({
         x: e.clientX,
         y: e.clientY,
         pointerId: e.pointerId,
         isTouch,
-        overCard: isPointOverCard(e.clientX, e.clientY),
+        overCard: !overTrash && isPointOverCard(e.clientX, e.clientY),
+        overTrash,
       });
     }
   };
@@ -638,6 +654,16 @@ export function WindingWorkbench({
     if (mode === "drag") {
       isDraggingRef.current = false;
       setDragGhost(null);
+
+      // Drag-and-drop onto trash icon discards the coil!
+      if (isPointOverTrash(e.clientX, e.clientY)) {
+        clearWorkbench(true);
+        simRef.current.phase = "idle";
+        setPhaseUi("idle");
+        quillAudio.playMismatchTap();
+        return;
+      }
+
       const cardRect = cardCanvasRef.current?.getBoundingClientRect();
       if (cardRect) {
         if (
@@ -851,53 +877,50 @@ export function WindingWorkbench({
               })}
             </div>
 
-            {/* Compact Quick Actions (Place/Unroll when ready, Undo when idle) */}
+            {/* Compact Quick Actions: Place when ready + Always-Available Trash Drop Zone */}
             <div className="flex shrink-0 items-center gap-1">
-              {workbench.ready ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const tx = hintSlot && !isFreeform ? hintSlot.x : 0.5;
-                      const ty = hintSlot && !isFreeform ? hintSlot.y : 0.5;
-                      dropCoilAtNormalized(tx, ty);
-                    }}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-700 text-white shadow-xs transition active:scale-95"
-                    aria-label="Place coil on card"
-                    title="Place on card"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearWorkbench(true);
-                      simRef.current.phase = "idle";
-                      setPhaseUi("idle");
-                      quillAudio.playMismatchTap();
-                    }}
-                    className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/75 text-stone-700 ring-1 ring-amber-900/10 transition active:scale-95"
-                    aria-label="Unroll coil"
-                    title="Unroll and start over"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </>
-              ) : (
+              {workbench.ready && (
                 <button
                   type="button"
-                  disabled={undoStack.length === 0}
                   onClick={() => {
-                    undo();
-                    quillAudio.playPinchSnap();
+                    const tx = hintSlot && !isFreeform ? hintSlot.x : 0.5;
+                    const ty = hintSlot && !isFreeform ? hintSlot.y : 0.5;
+                    dropCoilAtNormalized(tx, ty);
                   }}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/70 text-stone-700 ring-1 ring-amber-900/10 transition active:scale-95 disabled:opacity-35"
-                  aria-label="Undo last action"
-                  title="Undo"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-700 text-white shadow-xs transition active:scale-95"
+                  aria-label="Place coil on card"
+                  title="Place on card"
                 >
-                  <Undo2 className="h-4 w-4" />
+                  <Sparkles className="h-4 w-4" />
                 </button>
               )}
+              <button
+                ref={trashBtnRef}
+                type="button"
+                data-quill-trash-zone="true"
+                onClick={() => {
+                  if (workbench.ready) {
+                    clearWorkbench(true);
+                    simRef.current.phase = "idle";
+                    setPhaseUi("idle");
+                    quillAudio.playMismatchTap();
+                  } else if (selectedUnpinned) {
+                    removeCoil(selectedUnpinned.id, !isFreeform);
+                    quillAudio.playMismatchTap();
+                  }
+                }}
+                className={`flex h-9 w-9 items-center justify-center rounded-xl ring-1 transition-all active:scale-95 data-[trash-hover=true]:scale-115 data-[trash-hover=true]:bg-rose-600 data-[trash-hover=true]:text-white data-[trash-hover=true]:ring-rose-300 data-[trash-hover=true]:shadow-md ${
+                  dragGhost?.overTrash
+                    ? "scale-115 bg-rose-600 text-white ring-rose-300 shadow-md"
+                    : workbench.ready || selectedUnpinned
+                      ? "bg-white/80 text-rose-700 ring-rose-900/15 hover:bg-rose-50"
+                      : "bg-white/55 text-stone-500 ring-amber-900/10"
+                }`}
+                aria-label="Trash coil (tap or drag a coil here to discard)"
+                title="Drop a coil here to throw it away"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
             </div>
           </div>
 
@@ -945,8 +968,12 @@ export function WindingWorkbench({
             }}
           >
             <div
-              className={`flex h-[120px] w-[120px] items-center justify-center rounded-full transition-shadow duration-150 ${
-                dragGhost.overCard ? "ring-2 ring-amber-500/45" : ""
+              className={`flex h-[120px] w-[120px] items-center justify-center rounded-full transition-all duration-150 ${
+                dragGhost.overTrash
+                  ? "scale-75 opacity-75 ring-2 ring-rose-500/70"
+                  : dragGhost.overCard
+                    ? "ring-2 ring-amber-500/45"
+                    : ""
               }`}
             >
               <canvas ref={ghostCanvasRef} width={240} height={240} className="h-[120px] w-[120px]" />
