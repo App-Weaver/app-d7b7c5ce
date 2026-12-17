@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, RotateCw, Trash2, Undo2, Sparkles } from "lucide-react";
+import { GripHorizontal, RotateCcw, RotateCw, Trash2, Undo2, Sparkles } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
 import { getPaperColor, PAPER_COLORS, SHAPE_LIST } from "@/lib/quill/colors";
 import {
@@ -87,7 +87,9 @@ export function WindingWorkbench({
     y: number;
     pointerId: number;
     isTouch: boolean;
+    overCard: boolean;
   } | null>(null);
+  const isDraggingRef = useRef(false);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ghostCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -273,7 +275,7 @@ export function WindingWorkbench({
           const H = canvas.height;
           ctx.clearRect(0, 0, W, H);
 
-          const refCardW = W * 4.4;
+          const refCardW = W * 4.5;
           const cx = W / 2;
           const cy = H / 2;
 
@@ -293,7 +295,28 @@ export function WindingWorkbench({
             ctx.restore();
           }
 
-          if (sim.phase !== "idle") {
+          if (sim.phase === "idle") {
+            // Subtle paper strip tail loaded in the slotted pin so player sees active color
+            drawTangentPaperStrip(
+              ctx,
+              { x: cx + 5, y: cy },
+              -0.35,
+              W * 0.34,
+              colorId,
+              0.9,
+            );
+          } else if (isDraggingRef.current) {
+            // Coil is currently lifted in the player's hand — show faint lifted footprint
+            ctx.save();
+            ctx.strokeStyle = "rgba(180, 83, 9, 0.28)";
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(cx, cy, Math.min(W * 0.42, sim.targetRadius * refCardW), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          } else {
             const rPx = sim.targetRadius * refCardW * sim.scaleFactor;
 
             // Compute live or morphed polylines
@@ -318,7 +341,7 @@ export function WindingWorkbench({
                 outerWorld.y - prevWorld.y,
                 outerWorld.x - prevWorld.x,
               );
-              drawTangentPaperStrip(ctx, outerWorld, tangentAngle, W * 0.42, colorId, 1.0);
+              drawTangentPaperStrip(ctx, outerWorld, tangentAngle, W * 0.42, colorId, 1.05);
             } else {
               const morphU =
                 sim.morphDurationMs > 0
@@ -333,12 +356,13 @@ export function WindingWorkbench({
               }
             }
 
+            // Pass W, H so coil.x = 0.5, coil.y = 0.5 centers exactly at (cx, cy)!
             drawQuilledCoil(
               ctx,
               {
                 x: 0.5,
                 y: 0.5,
-                radius: sim.targetRadius,
+                radius: (sim.targetRadius * refCardW) / W,
                 angle: sim.phase === "winding" ? (sim.toolAngle * 180) / Math.PI : 0,
                 shape: sim.phase === "winding" ? "loose_coil" : sim.toShape,
                 colorId,
@@ -346,12 +370,12 @@ export function WindingWorkbench({
                 turns: sim.turns,
                 tightness: sim.tightness,
               },
-              refCardW,
+              W,
               H,
               {
                 scale: sim.scaleFactor,
                 overridePolylines: overridePolys,
-                pxScale: 0.95,
+                pxScale: 1.05,
               },
             );
           }
@@ -388,24 +412,27 @@ export function WindingWorkbench({
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  // Render floating drag ghost coil when dragging from workbench to card
+  // Render floating drag ghost coil (exact 1:1 scale with card canvas, 2x sharp)
+  const isGhostActive = dragGhost !== null;
   useEffect(() => {
-    if (!dragGhost) return;
+    isDraggingRef.current = isGhostActive;
+    if (!isGhostActive) return;
     const canvas = ghostCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const cardRect = cardCanvasRef.current?.getBoundingClientRect();
     const cardW = cardRect ? cardRect.width : 300;
-    const W = canvas.width;
+    const W = canvas.width; // 240px backing for 120px CSS (2x Retina)
     const H = canvas.height;
+    const dprScale = W / 120;
     ctx.clearRect(0, 0, W, H);
     drawQuilledCoil(
       ctx,
       {
         x: 0.5,
         y: 0.5,
-        radius: (workbench.radius * cardW) / W,
+        radius: (workbench.radius * cardW * dprScale) / W,
         angle: 0,
         shape: workbench.shape,
         colorId: workbench.colorId,
@@ -415,10 +442,10 @@ export function WindingWorkbench({
       },
       W,
       H,
-      { lifted: true, pxScale: 0.9 },
+      { lifted: true, scale: 1.04, pxScale: Math.max(0.7, cardW / 360) * dprScale },
     );
   }, [
-    dragGhost,
+    isGhostActive,
     workbench.radius,
     workbench.shape,
     workbench.colorId,
@@ -492,6 +519,18 @@ export function WindingWorkbench({
     }
   };
 
+  const isPointOverCard = (clientX: number, clientY: number, isTouch: boolean) => {
+    const cardRect = cardCanvasRef.current?.getBoundingClientRect();
+    if (!cardRect) return false;
+    const dropY = clientY + (isTouch ? -42 : 0);
+    return (
+      clientX >= cardRect.left - 24 &&
+      clientX <= cardRect.right + 24 &&
+      dropY >= cardRect.top - 24 &&
+      dropY <= cardRect.bottom + 24
+    );
+  };
+
   // Pad pointer handlers driving idle -> winding -> settling -> ready & drag-to-card
   const padDownPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const padPointerModeRef = useRef<"roll" | "maybe_drag" | "drag" | null>(null);
@@ -520,18 +559,21 @@ export function WindingWorkbench({
   };
 
   const handlePadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const isTouch = e.pointerType === "touch";
     if (padPointerModeRef.current === "maybe_drag") {
       const dist = Math.hypot(
         e.clientX - padDownPosRef.current.x,
         e.clientY - padDownPosRef.current.y,
       );
-      if (dist > 8) {
+      if (dist > 4) {
         padPointerModeRef.current = "drag";
+        isDraggingRef.current = true;
         setDragGhost({
           x: e.clientX,
           y: e.clientY,
           pointerId: e.pointerId,
-          isTouch: e.pointerType === "touch",
+          isTouch,
+          overCard: isPointOverCard(e.clientX, e.clientY, isTouch),
         });
       }
     } else if (padPointerModeRef.current === "drag") {
@@ -539,7 +581,8 @@ export function WindingWorkbench({
         x: e.clientX,
         y: e.clientY,
         pointerId: e.pointerId,
-        isTouch: e.pointerType === "touch",
+        isTouch,
+        overCard: isPointOverCard(e.clientX, e.clientY, isTouch),
       });
     }
   };
@@ -568,6 +611,7 @@ export function WindingWorkbench({
     }
 
     if (mode === "drag") {
+      isDraggingRef.current = false;
       setDragGhost(null);
       const cardRect = cardCanvasRef.current?.getBoundingClientRect();
       if (cardRect) {
@@ -586,13 +630,12 @@ export function WindingWorkbench({
       }
       return;
     }
+  };
 
-    if (mode === "maybe_drag") {
-      // Quick tap on ready coil -> unroll cleanly to re-roll
-      clearWorkbench(false);
-      simRef.current.phase = "idle";
-      setPhaseUi("idle");
-    }
+  const handlePadPointerCancel = () => {
+    padPointerModeRef.current = null;
+    isDraggingRef.current = false;
+    setDragGhost(null);
   };
 
   const activeColor = getPaperColor(workbench.colorId);
@@ -709,25 +752,33 @@ export function WindingWorkbench({
           tabIndex={0}
           aria-label={
             workbench.ready
-              ? "Drag rolled coil onto card, or tap to unroll"
+              ? "Grab and drag rolled coil onto the card"
               : "Press and hold to wind paper coil to size"
           }
           style={{ touchAction: "none" }}
           onPointerDown={handlePadPointerDown}
           onPointerMove={handlePadPointerMove}
           onPointerUp={handlePadPointerUp}
-          onPointerCancel={handlePadPointerUp}
-          className={`relative flex h-[78px] flex-1 cursor-pointer items-center gap-3 rounded-2xl border-2 px-3 transition-all select-none ${
+          onPointerCancel={handlePadPointerCancel}
+          className={`relative flex h-[82px] flex-1 items-center gap-3 rounded-2xl border-2 px-3 transition-all select-none ${
             isWinding
-              ? "border-amber-600 bg-amber-50/90 shadow-inner"
-              : workbench.ready
-                ? "border-emerald-600/60 bg-white shadow-sm"
-                : "border-dashed border-amber-800/30 bg-[#F5EFE4] hover:border-amber-700/50"
+              ? "cursor-wait border-amber-600 bg-amber-50/90 shadow-inner"
+              : dragGhost
+                ? "cursor-grabbing border-amber-500/70 bg-amber-50/50 shadow-inner"
+                : workbench.ready
+                  ? "cursor-grab border-emerald-600/60 bg-white shadow-sm hover:border-emerald-600 hover:shadow-md active:cursor-grabbing"
+                  : "cursor-pointer border-dashed border-amber-800/30 bg-[#F5EFE4] hover:border-amber-700/50"
           }`}
         >
           {/* Live 5-pass 2.5D coil + spinning slotted pin + tangent strip feed */}
-          <div className="relative flex h-[66px] w-[66px] shrink-0 items-center justify-center overflow-visible rounded-full bg-[#F6F1E7] ring-1 ring-amber-900/15">
-            <canvas ref={previewCanvasRef} width={132} height={132} className="h-[66px] w-[66px]" />
+          <div
+            className={`relative flex h-[72px] w-[72px] shrink-0 items-center justify-center overflow-visible rounded-full bg-[#F6F1E7] ring-1 transition-transform duration-150 ${
+              workbench.ready && !dragGhost
+                ? "ring-emerald-600/35 shadow-xs"
+                : "ring-amber-900/15"
+            }`}
+          >
+            <canvas ref={previewCanvasRef} width={144} height={144} className="h-[72px] w-[72px]" />
           </div>
 
           {/* Diegetic status & strip feed */}
@@ -740,10 +791,17 @@ export function WindingWorkbench({
               <span className="truncate text-xs font-bold text-stone-800">
                 {isWinding
                   ? `Winding… ${rollPctUi}%`
-                  : workbench.ready
-                    ? "Drag onto card"
-                    : "Hold to wind coil"}
+                  : dragGhost
+                    ? dragGhost.overCard
+                      ? "Release to drop on card"
+                      : "Drag up onto card"
+                    : workbench.ready
+                      ? "Grab & drag onto card"
+                      : "Hold to wind coil"}
               </span>
+              {workbench.ready && !dragGhost && (
+                <GripHorizontal className="ml-auto h-3.5 w-3.5 shrink-0 text-emerald-700/70" />
+              )}
             </div>
 
             {/* Live strip feed meter */}
@@ -760,11 +818,13 @@ export function WindingWorkbench({
             <span className="mt-1 text-[10px] font-medium text-stone-500">
               {isWinding
                 ? "Release to spring open"
-                : workbench.ready
-                  ? "Pinch a shape below or drag up"
-                  : hintSlot && !isFreeform
-                    ? "Match dashed guide ring"
-                    : "Hold longer for larger coils"}
+                : dragGhost
+                  ? "Drop anywhere on the card"
+                  : workbench.ready
+                    ? "Pinch a shape below or drag up"
+                    : hintSlot && !isFreeform
+                      ? "Match dashed guide ring"
+                      : "Hold longer for larger coils"}
             </span>
           </div>
         </div>
@@ -809,7 +869,7 @@ export function WindingWorkbench({
                 undo();
                 quillAudio.playPinchSnap();
               }}
-              className="flex h-[78px] w-12 flex-col items-center justify-center gap-1 rounded-2xl bg-stone-200/75 text-[10px] font-semibold text-stone-700 transition active:scale-95 disabled:opacity-35"
+              className="flex h-[82px] w-12 flex-col items-center justify-center gap-1 rounded-2xl bg-stone-200/75 text-[10px] font-semibold text-stone-700 transition active:scale-95 disabled:opacity-35"
               aria-label="Undo last action"
             >
               <Undo2 className="h-4 w-4" />
@@ -850,16 +910,21 @@ export function WindingWorkbench({
         })}
       </div>
 
-      {/* Floating Drag Ghost Preview */}
+      {/* Floating Drag Ghost Preview (exact 1:1 card scale, 2x Retina sharp) */}
       {dragGhost && (
         <div
-          className="pointer-events-none fixed z-50"
+          className="pointer-events-none fixed top-0 left-0 z-50 will-change-transform"
           style={{
-            left: dragGhost.x - 56,
-            top: dragGhost.y + (dragGhost.isTouch ? -42 : 0) - 56,
+            transform: `translate3d(${dragGhost.x - 60}px, ${dragGhost.y + (dragGhost.isTouch ? -42 : 0) - 60}px, 0)`,
           }}
         >
-          <canvas ref={ghostCanvasRef} width={112} height={112} className="h-28 w-28" />
+          <div
+            className={`flex h-[120px] w-[120px] items-center justify-center rounded-full transition-shadow duration-150 ${
+              dragGhost.overCard ? "ring-2 ring-amber-500/45" : ""
+            }`}
+          >
+            <canvas ref={ghostCanvasRef} width={240} height={240} className="h-[120px] w-[120px]" />
+          </div>
         </div>
       )}
     </div>
