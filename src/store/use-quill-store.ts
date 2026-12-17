@@ -180,6 +180,7 @@ interface QuillStoreState {
   soundEnabled: boolean;
   hapticsEnabled: boolean;
   toleranceMode: ToleranceMode;
+  coilPadSide: "left" | "right";
 
   // Persistent Meta Loop
   progress: Record<string, CardProgressRecord>;
@@ -219,6 +220,7 @@ interface QuillStoreState {
   setSoundEnabled: (v: boolean) => void;
   setHapticsEnabled: (v: boolean) => void;
   setToleranceMode: (mode: ToleranceMode) => void;
+  setCoilPadSide: (side: "left" | "right") => void;
   hydrateFromServer: (payload: {
     user: SignedInUser | null;
     progress?: Record<string, CardProgressRecord>;
@@ -261,6 +263,7 @@ export const useQuillStore = create<QuillStoreState>()(
       soundEnabled: true,
       hapticsEnabled: true,
       toleranceMode: "standard",
+      coilPadSide: "right",
 
       progress: {},
       dailyCompletions: {},
@@ -412,14 +415,8 @@ export const useQuillStore = create<QuillStoreState>()(
         }
         const slot = card.slots.find((sl) => sl.id === slotId);
         if (!slot) return;
-        set((s) => ({
-          hintSlotId: slot.id,
-          workbench: {
-            ...s.workbench,
-            colorId: slot.colorId,
-            shape: s.workbench.ready ? s.workbench.shape : slot.shape,
-          },
-        }));
+        // Highlight hint slot without auto-changing the player's selected color or shape
+        set({ hintSlotId: slot.id });
       },
 
       selectCoil: (coilId) => set({ selectedCoilId: coilId }),
@@ -507,9 +504,6 @@ export const useQuillStore = create<QuillStoreState>()(
             comboStreak: s.comboStreak + 1,
             mismatchPill: null,
             hintSlotId: nextHint?.id ?? null,
-            workbench: nextHint
-              ? { ...s.workbench, colorId: nextHint.colorId, shape: nextHint.shape }
-              : s.workbench,
             progress: { ...s.progress, [card.id]: updatedRecord },
           });
 
@@ -724,6 +718,7 @@ export const useQuillStore = create<QuillStoreState>()(
       setSoundEnabled: (v) => set({ soundEnabled: v }),
       setHapticsEnabled: (v) => set({ hapticsEnabled: v }),
       setToleranceMode: (mode) => set({ toleranceMode: mode }),
+      setCoilPadSide: (side) => set({ coilPadSide: side }),
 
       hydrateFromServer: ({ user, progress, dailyCompletions, stats }) =>
         set((s) => {
@@ -765,6 +760,7 @@ export const useQuillStore = create<QuillStoreState>()(
         soundEnabled: s.soundEnabled,
         hapticsEnabled: s.hapticsEnabled,
         toleranceMode: s.toleranceMode,
+        coilPadSide: s.coilPadSide,
         progress: s.progress,
         dailyCompletions: s.dailyCompletions,
         stats: s.stats,

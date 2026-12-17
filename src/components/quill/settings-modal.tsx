@@ -17,10 +17,12 @@ export function SettingsModal({
   const soundEnabled = useQuillStore((s) => s.soundEnabled);
   const hapticsEnabled = useQuillStore((s) => s.hapticsEnabled);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
+  const coilPadSide = useQuillStore((s) => s.coilPadSide);
   const user = useQuillStore((s) => s.user);
   const setSoundEnabled = useQuillStore((s) => s.setSoundEnabled);
   const setHapticsEnabled = useQuillStore((s) => s.setHapticsEnabled);
   const setToleranceMode = useQuillStore((s) => s.setToleranceMode);
+  const setCoilPadSide = useQuillStore((s) => s.setCoilPadSide);
 
   if (!open) return null;
 
@@ -74,6 +76,30 @@ export function SettingsModal({
             <Smartphone className="h-4 w-4" />
             Haptics {hapticsEnabled ? "On" : "Off"}
           </button>
+        </div>
+
+        {/* Coil Pad Side (Right-handed default, switchable to Left) */}
+        <div className="mt-4">
+          <p className="mb-1.5 text-xs font-bold text-stone-700">Coil Pad Position</p>
+          <div className="grid grid-cols-2 gap-2">
+            {(["left", "right"] as const).map((side) => {
+              const active = coilPadSide === side;
+              return (
+                <button
+                  key={side}
+                  type="button"
+                  onClick={() => setCoilPadSide(side)}
+                  className={`flex h-10 items-center justify-center rounded-2xl text-xs font-bold capitalize transition active:scale-95 ${
+                    active
+                      ? "bg-amber-800 text-amber-50 shadow-xs"
+                      : "bg-[#F3ECE0] text-stone-700 hover:bg-amber-50"
+                  }`}
+                >
+                  {side} Side
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Lock-In Precision Tolerance Feel */}

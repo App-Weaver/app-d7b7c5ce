@@ -57,6 +57,14 @@ interface PinchZoomState {
   origZoom: number;
   origPanX: number;
   origPanY: number;
+  origTiltX: number;
+  origTiltY: number;
+}
+
+const MAX_TILT_DEG = 15;
+
+function clampTilt(deg: number): number {
+  return Math.max(-MAX_TILT_DEG, Math.min(MAX_TILT_DEG, deg));
 }
 
 function springMorphEase(u: number): number {
@@ -89,7 +97,7 @@ export function CardCanvas({
   const prevShapesRef = useRef<Map<string, PlacedCoil["shape"]>>(new Map());
 
   const [canvasSize, setCanvasSize] = useState({ w: 360, h: 480 });
-  const [view, setView] = useState({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1 });
+  const [view, setView] = useState({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1, tiltX: 0, tiltY: 0 });
   const viewRef = useRef(view);
   useEffect(() => {
     viewRef.current = view;
@@ -149,7 +157,7 @@ export function CardCanvas({
   }, []);
 
   const clampView = useCallback(
-    (panX: number, panY: number, zoom: number) => {
+    (panX: number, panY: number, zoom: number, tiltX = 0, tiltY = 0) => {
       const z = Math.max(0.65, Math.min(2.6, zoom));
       const maxX = canvasSize.w * z * 0.65 + 80;
       const minY = -(canvasSize.h * z * 0.78 + 200);
@@ -158,6 +166,8 @@ export function CardCanvas({
         panX: Math.max(-maxX, Math.min(maxX, panX)),
         panY: Math.max(minY, Math.min(maxY, panY)),
         zoom: z,
+        tiltX: clampTilt(tiltX),
+        tiltY: clampTilt(tiltY),
       };
     },
     [canvasSize.w, canvasSize.h],
@@ -178,7 +188,7 @@ export function CardCanvas({
       const ratio = nextZoom / cur.zoom;
       const nextPanX = cursorX - (cursorX - cur.panX) * ratio;
       const nextPanY = cursorY - (cursorY - cur.panY) * ratio;
-      setView(clampView(nextPanX, nextPanY, nextZoom));
+      setView(clampView(nextPanX, nextPanY, nextZoom, cur.tiltX, cur.tiltY));
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
@@ -497,7 +507,7 @@ export function CardCanvas({
     e.currentTarget.setPointerCapture(e.pointerId);
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger pinch-to-zoom & pan on the paper
+    // Two-finger pinch-to-zoom & 3D tilt (clamped to ±15°) on the paper
     if (activePointersRef.current.size === 2) {
       const pts = Array.from(activePointersRef.current.values());
       const startDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
@@ -510,6 +520,8 @@ export function CardCanvas({
         origZoom: viewRef.current.zoom,
         origPanX: viewRef.current.panX,
         origPanY: viewRef.current.panY,
+        origTiltX: viewRef.current.tiltX,
+        origTiltY: viewRef.current.tiltY,
       };
       dragRef.current = null;
       return;
@@ -600,7 +612,7 @@ export function CardCanvas({
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Handle two-finger pinch-to-zoom & pan
+    // Handle two-finger pinch-to-zoom & 3D perspective tilt (strictly clamped to ±15°)
     if (activePointersRef.current.size === 2 && pinchZoomRef.current && containerRef.current) {
       const pts = Array.from(activePointersRef.current.values());
       const curDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
@@ -613,14 +625,16 @@ export function CardCanvas({
       const centerY = rect.top + rect.height / 2;
       const startRelX = pz.startMidX - centerX;
       const startRelY = pz.startMidY - centerY;
-      const curRelX = curMidX - centerX;
-      const curRelY = curMidY - centerY;
 
       const nextZoom = Math.max(0.65, Math.min(2.6, pz.origZoom * (curDist / pz.startDist)));
       const ratio = nextZoom / pz.origZoom;
-      const nextPanX = curRelX - (startRelX - pz.origPanX) * ratio;
-      const nextPanY = curRelY - (startRelY - pz.origPanY) * ratio;
-      setView(clampView(nextPanX, nextPanY, nextZoom));
+      const nextPanX = startRelX - (startRelX - pz.origPanX) * ratio;
+      const nextPanY = startRelY - (startRelY - pz.origPanY) * ratio;
+
+      const tiltSensitivity = 0.14;
+      const nextTiltY = clampTilt(pz.origTiltY + (curMidX - pz.startMidX) * tiltSensitivity);
+      const nextTiltX = clampTilt(pz.origTiltX - (curMidY - pz.startMidY) * tiltSensitivity);
+      setView(clampView(nextPanX, nextPanY, nextZoom, nextTiltX, nextTiltY));
       return;
     }
 
@@ -636,7 +650,15 @@ export function CardCanvas({
       if (!drag.moved) return;
       const nextPanX = drag.origPanX + (e.clientX - drag.startClientX);
       const nextPanY = drag.origPanY + (e.clientY - drag.startClientY);
-      setView(clampView(nextPanX, nextPanY, viewRef.current.zoom));
+      setView(
+        clampView(
+          nextPanX,
+          nextPanY,
+          viewRef.current.zoom,
+          viewRef.current.tiltX,
+          viewRef.current.tiltY,
+        ),
+      );
       return;
     }
 
@@ -716,12 +738,14 @@ export function CardCanvas({
   const isViewModified =
     Math.abs(view.zoom - 1) > 0.04 ||
     Math.abs(view.panX) > 16 ||
-    Math.abs(view.panY - DEFAULT_PAN_Y) > 20;
+    Math.abs(view.panY - DEFAULT_PAN_Y) > 20 ||
+    Math.abs(view.tiltX) > 0.5 ||
+    Math.abs(view.tiltY) > 0.5;
 
   return (
     <div
       ref={containerRef}
-      style={{ touchAction: "none" }}
+      style={{ touchAction: "none", perspective: "1100px" }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
@@ -733,7 +757,8 @@ export function CardCanvas({
         style={{
           width: canvasSize.w,
           height: canvasSize.h,
-          transform: `translate3d(${view.panX}px, ${view.panY}px, 0) scale(${view.zoom})`,
+          transformStyle: "preserve-3d",
+          transform: `translate3d(${view.panX}px, ${view.panY}px, 0) scale(${view.zoom}) rotateX(${view.tiltX}deg) rotateY(${view.tiltY}deg)`,
         }}
       >
         <canvas
@@ -770,7 +795,7 @@ export function CardCanvas({
         <button
           type="button"
           onPointerDown={(e) => e.stopPropagation()}
-          onClick={() => setView({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1 })}
+          onClick={() => setView({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1, tiltX: 0, tiltY: 0 })}
           className="animate-notice-in absolute top-3 left-3 z-10 flex h-8 items-center gap-1.5 rounded-full bg-[#FBF7F0]/88 px-3 text-[11px] font-bold text-stone-700 shadow-sm ring-1 ring-amber-900/15 backdrop-blur-md transition hover:bg-white active:scale-95"
           aria-label="Reset paper zoom and position"
         >

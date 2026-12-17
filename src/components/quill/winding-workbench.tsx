@@ -58,6 +58,7 @@ export function WindingWorkbench({
   const freeformCoils = useQuillStore((s) => s.freeformCoils);
   const undoStack = useQuillStore((s) => s.undoStack);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
+  const coilPadSide = useQuillStore((s) => s.coilPadSide);
   const comboStreak = useQuillStore((s) => s.comboStreak);
 
   const getActiveCard = useQuillStore((s) => s.getActiveCard);
@@ -737,8 +738,12 @@ export function WindingWorkbench({
         </div>
       )}
 
-      {/* Compact Side-by-Side Workbench: Circular Coil Pad on Left, Colors + Shapes on Right */}
-      <div className="flex items-center gap-2.5">
+      {/* Compact Side-by-Side Workbench: Coil Pad on Right by default (switchable to Left in Settings) */}
+      <div
+        className={`flex items-center gap-2.5 ${
+          coilPadSide === "right" ? "flex-row-reverse" : "flex-row"
+        }`}
+      >
         {/* Left: Circular Coil Pad with Outer Progress Ring & Overlaid "Hold to wind" Text */}
         <div
           role="button"
