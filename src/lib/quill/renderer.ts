@@ -466,20 +466,31 @@ export function drawQuilledCoil(
     ctx.stroke();
     ctx.restore();
 
-    // Mini curved rotate arrow glyph inside the knob
+    // Crisp clockwise rotate arrow icon inside the knob (properly tangent arrowhead)
+    const iconR = knobR * 0.48;
+    const startAng = -Math.PI * 0.65;
+    const endAng = Math.PI * 0.72;
     ctx.strokeStyle = "#FFFBEB";
-    ctx.lineWidth = Math.max(1.5, 1.7 * pxScale);
+    ctx.lineWidth = Math.max(1.6, 1.8 * pxScale);
     ctx.lineCap = "round";
+    ctx.lineJoin = "round";
     ctx.beginPath();
-    ctx.arc(kx, ky, knobR * 0.46, -Math.PI * 0.75, Math.PI * 0.55);
+    ctx.arc(kx, ky, iconR, startAng, endAng);
     ctx.stroke();
-    const arrowAng = Math.PI * 0.55;
-    const ax = kx + Math.cos(arrowAng) * knobR * 0.46;
-    const ay = ky + Math.sin(arrowAng) * knobR * 0.46;
+
+    // Tangent arrowhead at endAng pointing along clockwise tangent (-sin, cos)
+    const ax = kx + Math.cos(endAng) * iconR;
+    const ay = ky + Math.sin(endAng) * iconR;
+    const tx = -Math.sin(endAng);
+    const ty = Math.cos(endAng);
+    const nx = Math.cos(endAng);
+    const ny = Math.sin(endAng);
+    const headLen = 3.2 * pxScale;
+    const headWing = 2.4 * pxScale;
     ctx.beginPath();
-    ctx.moveTo(ax - 2.6 * pxScale, ay - 2.2 * pxScale);
+    ctx.moveTo(ax - tx * headLen + nx * headWing, ay - ty * headLen + ny * headWing);
     ctx.lineTo(ax, ay);
-    ctx.lineTo(ax + 2.4 * pxScale, ay - 2.4 * pxScale);
+    ctx.lineTo(ax - tx * headLen - nx * headWing, ay - ty * headLen - ny * headWing);
     ctx.stroke();
 
     if (meta.symmetryFold === 2) {

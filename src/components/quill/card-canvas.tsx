@@ -301,24 +301,7 @@ export function CardCanvas({
             }
           }
 
-          // Recent lock-in edge highlight flashes
-          for (const c of coils) {
-            if (c.locked && c.lockedAt) {
-              const age = now - c.lockedAt;
-              if (age < 420) {
-                const flashAlpha = Math.max(0, 1 - age / 420);
-                drawQuilledCoil(
-                  ctx,
-                  { ...c, finish: c.finish ?? activeFinish },
-                  wPx,
-                  hPx,
-                  { flashAlpha, cardstockBaseHex: stockSpec.baseHex },
-                );
-              }
-            }
-          }
-
-          // Track shape changes on unpinned coils to trigger 200ms overshoot pinch morphing
+          // Track shape changes on unpinned coils to trigger springy pinch morphing
           const reducedMotion =
             typeof window !== "undefined" &&
             window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
