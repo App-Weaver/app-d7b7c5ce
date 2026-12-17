@@ -197,8 +197,8 @@ export function QuillCraftApp() {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Main Content Area (relative so CardCanvas fills screen behind translucent Workbench) */}
+      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {(activeView === "play" || activeView === "freeform") && (
           <>
             <CardCanvas externalCanvasRef={cardCanvasRef} />

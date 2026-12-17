@@ -236,6 +236,17 @@ export function drawBlueprintSlot(
 }
 
 /**
+ * Shared metrics for the extended rotation handle on selected unpinned coils.
+ * Keeps the rotate knob well away from the coil body so dragging never rotates accidentally.
+ */
+export function getRotateHandleMetrics(rPx: number, pxScale = 1) {
+  const innerRingR = Math.max(rPx * 1.24, 16 * pxScale);
+  const handleDist = Math.max(rPx * 1.95 + 26 * pxScale, 56 * pxScale);
+  const knobR = Math.max(9.5, 11 * pxScale);
+  return { innerRingR, handleDist, knobR };
+}
+
+/**
  * 5-Pass World-Space 2.5D Paper-Quilled Coil Renderer (lit from top-left ~315°):
  * - Rotates all spiral & rim points into world space BEFORE applying (dx, dy) offsets
  *   so shadows and sidewalls never spin with the piece!
@@ -410,34 +421,71 @@ export function drawQuilledCoil(
     ctx.restore();
   }
 
-  // Selection circular rotation ring & handle (drawn in screen space around unpinned coil)
+  // Selection halo + extended rotation handle stem (extends away from coil so dragging never rotates accidentally)
   if (opts.selected) {
-    const ringR = Math.max(rPx * 1.48, 30);
+    const { innerRingR, handleDist, knobR } = getRotateHandleMetrics(rPx, pxScale);
     const rad = (coil.angle * Math.PI) / 180;
+    const cosA = Math.cos(rad);
+    const sinA = Math.sin(rad);
+    const sx = cosA * innerRingR;
+    const sy = sinA * innerRingR;
+    const kx = cosA * handleDist;
+    const ky = sinA * handleDist;
+
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.strokeStyle = "rgba(180, 83, 9, 0.72)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 4]);
+
+    // Subtle selection halo around the coil
+    ctx.strokeStyle = "rgba(180, 83, 9, 0.45)";
+    ctx.lineWidth = Math.max(1.4, 1.7 * pxScale);
+    ctx.setLineDash([4 * pxScale, 4 * pxScale]);
     ctx.beginPath();
-    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+    ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const kx = Math.cos(rad) * ringR;
-    const ky = Math.sin(rad) * ringR;
+    // Connecting stem extending away from the coil to the rotate knob
+    ctx.strokeStyle = "rgba(180, 83, 9, 0.85)";
+    ctx.lineWidth = Math.max(2, 2.2 * pxScale);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(kx, ky);
+    ctx.stroke();
+
+    // Extended circular rotate handle knob with subtle shadow & rotate arc icon
+    ctx.save();
+    ctx.shadowColor = "rgba(42, 33, 27, 0.25)";
+    ctx.shadowBlur = 6 * pxScale;
+    ctx.shadowOffsetY = 2 * pxScale;
     ctx.fillStyle = "#B45309";
     ctx.strokeStyle = "#FFFFFF";
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = Math.max(2, 2.2 * pxScale);
     ctx.beginPath();
-    ctx.arc(kx, ky, 9, 0, Math.PI * 2);
+    ctx.arc(kx, ky, knobR, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Mini curved rotate arrow glyph inside the knob
+    ctx.strokeStyle = "#FFFBEB";
+    ctx.lineWidth = Math.max(1.5, 1.7 * pxScale);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(kx, ky, knobR * 0.46, -Math.PI * 0.75, Math.PI * 0.55);
+    ctx.stroke();
+    const arrowAng = Math.PI * 0.55;
+    const ax = kx + Math.cos(arrowAng) * knobR * 0.46;
+    const ay = ky + Math.sin(arrowAng) * knobR * 0.46;
+    ctx.beginPath();
+    ctx.moveTo(ax - 2.6 * pxScale, ay - 2.2 * pxScale);
+    ctx.lineTo(ax, ay);
+    ctx.lineTo(ax + 2.4 * pxScale, ay - 2.4 * pxScale);
     ctx.stroke();
 
     if (meta.symmetryFold === 2) {
-      ctx.fillStyle = "rgba(180, 83, 9, 0.45)";
+      ctx.fillStyle = "rgba(180, 83, 9, 0.4)";
       ctx.beginPath();
-      ctx.arc(-kx, -ky, 4, 0, Math.PI * 2);
+      ctx.arc(-cosA * innerRingR, -sinA * innerRingR, 3.5 * pxScale, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();

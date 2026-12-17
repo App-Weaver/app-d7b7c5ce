@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RotateCcw } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
 import { CARDSTOCK_BY_ID, getPaperColor } from "@/lib/quill/colors";
 import {
   cardDistance,
   defaultTightnessForShape,
-  easeOutBack,
   evaluatePlacement,
   generateCoilPolylines,
   getAlignmentProximity,
@@ -19,6 +19,7 @@ import {
   createCardstockCanvas,
   drawBlueprintSlot,
   drawQuilledCoil,
+  getRotateHandleMetrics,
   spawnBurstParticles,
   type Particle,
 } from "@/lib/quill/renderer";
@@ -34,17 +35,37 @@ const MISMATCH_LABELS: Record<MismatchReason, string> = {
 };
 
 interface DragState {
-  mode: "move" | "rotate";
-  coilId: string;
+  mode: "move" | "rotate" | "pan";
+  coilId?: string;
   pointerId: number;
   isTouch: boolean;
-  startX: number;
-  startY: number;
+  startClientX: number;
+  startClientY: number;
   origCoilX: number;
   origCoilY: number;
   origAngle: number;
   startPointerAngle: number;
+  origPanX: number;
+  origPanY: number;
+  moved: boolean;
 }
+
+interface PinchZoomState {
+  startDist: number;
+  startMidX: number;
+  startMidY: number;
+  origZoom: number;
+  origPanX: number;
+  origPanY: number;
+}
+
+function springMorphEase(u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-6.8 * u) * Math.cos(u * Math.PI * 2.4);
+}
+
+const DEFAULT_PAN_Y = -56;
 
 export function CardCanvas({
   externalCanvasRef,
@@ -60,15 +81,19 @@ export function CardCanvas({
   const hitStopUntilRef = useRef<number>(0);
   const dragRef = useRef<DragState | null>(null);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchTwistStartAngleRef = useRef<number | null>(null);
-  const pinchTwistOrigCoilAngleRef = useRef<number>(0);
-  // Active shape pinch morph tweens for unpinned coils on canvas (200ms overshoot)
+  const pinchZoomRef = useRef<PinchZoomState | null>(null);
+  // Active shape pinch morph tweens for unpinned coils on canvas (360ms springy morph)
   const coilMorphsRef = useRef<
     Map<string, { fromShape: PlacedCoil["shape"]; toShape: PlacedCoil["shape"]; startMs: number }>
   >(new Map());
   const prevShapesRef = useRef<Map<string, PlacedCoil["shape"]>>(new Map());
 
-  const [canvasSize, setCanvasSize] = useState({ w: 300, h: 400 });
+  const [canvasSize, setCanvasSize] = useState({ w: 360, h: 480 });
+  const [view, setView] = useState({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1 });
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
 
   const activeView = useQuillStore((s) => s.activeView);
   const activeCardId = useQuillStore((s) => s.activeCardId);
@@ -101,14 +126,14 @@ export function CardCanvas({
     return () => window.clearTimeout(t);
   }, [mismatchPill, setMismatchPill]);
 
-  // Measure container to fit 3:4 aspect card perfectly without scrolling
+  // Measure full-screen container so paper fills the viewport generously
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
-      const maxW = Math.max(200, rect.width - 12);
-      const maxH = Math.max(240, rect.height - 10);
+      const maxW = Math.max(280, rect.width - 14);
+      const maxH = Math.max(360, rect.height - 16);
       let w = maxW;
       let h = w / CARD_ASPECT;
       if (h > maxH) {
@@ -122,6 +147,42 @@ export function CardCanvas({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  const clampView = useCallback(
+    (panX: number, panY: number, zoom: number) => {
+      const z = Math.max(0.65, Math.min(2.6, zoom));
+      const maxX = canvasSize.w * z * 0.65 + 80;
+      const minY = -(canvasSize.h * z * 0.78 + 200);
+      const maxY = canvasSize.h * z * 0.58 + 100;
+      return {
+        panX: Math.max(-maxX, Math.min(maxX, panX)),
+        panY: Math.max(minY, Math.min(maxY, panY)),
+        zoom: z,
+      };
+    },
+    [canvasSize.w, canvasSize.h],
+  );
+
+  // Wheel / trackpad pinch-to-zoom support on desktop
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cursorX = e.clientX - (rect.left + rect.width / 2);
+      const cursorY = e.clientY - (rect.top + rect.height / 2);
+      const cur = viewRef.current;
+      const factor = Math.exp(-e.deltaY * 0.0022);
+      const nextZoom = Math.max(0.65, Math.min(2.6, cur.zoom * factor));
+      const ratio = nextZoom / cur.zoom;
+      const nextPanX = cursorX - (cursorX - cur.panX) * ratio;
+      const nextPanY = cursorY - (cursorY - cur.panY) * ratio;
+      setView(clampView(nextPanX, nextPanY, nextZoom));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [clampView]);
 
   // Rebuild offscreen static cache (cardstock grain + blueprint slots + locked coils)
   useEffect(() => {
@@ -283,18 +344,20 @@ export function CardCanvas({
               : { proximity: 0, isAligned: false };
 
             let overridePolys;
+            let morphBounce = 1;
             const morph = coilMorphsRef.current.get(c.id);
             if (morph) {
-              const u = Math.min(1, (now - morph.startMs) / 200);
+              const u = Math.min(1, (now - morph.startMs) / 360);
               if (u >= 1) {
                 coilMorphsRef.current.delete(c.id);
               } else {
-                const rPx = c.radius * wPx * (isDragging ? 1.05 : 1);
+                morphBounce = 1 + 0.075 * Math.exp(-4.5 * u) * Math.sin(u * Math.PI * 2);
+                const rPx = c.radius * wPx * (isDragging ? 1.05 : 1) * morphBounce;
                 const turns = c.turns ?? radiusToTurns(c.radius);
                 const tight = c.tightness ?? defaultTightnessForShape(c.shape);
                 const fromP = generateCoilPolylines(morph.fromShape, rPx, turns, tight);
                 const toP = generateCoilPolylines(morph.toShape, rPx, turns, tight);
-                overridePolys = interpolateCoilPolylines(fromP, toP, easeOutBack(u, 1.25));
+                overridePolys = interpolateCoilPolylines(fromP, toP, springMorphEase(u));
               }
             }
 
@@ -307,7 +370,7 @@ export function CardCanvas({
                 lifted: isDragging,
                 selected: isSelected && !isDragging,
                 alignGlow: align.proximity,
-                scale: isDragging ? 1.05 : 1,
+                scale: (isDragging ? 1.05 : 1) * morphBounce,
                 cardstockBaseHex: stockSpec.baseHex,
                 overridePolylines: overridePolys,
               },
@@ -431,7 +494,9 @@ export function CardCanvas({
 
   const toNormalized = (clientX: number, clientY: number) => {
     const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0.5, y: 0.5, px: 0, py: 0 };
+    if (!rect || rect.width === 0 || rect.height === 0) {
+      return { x: 0.5, y: 0.5, px: 0, py: 0, rectW: canvasSize.w, rectH: canvasSize.h, inside: false };
+    }
     const px = clientX - rect.left;
     const py = clientY - rect.top;
     return {
@@ -439,151 +504,214 @@ export function CardCanvas({
       y: py / rect.height,
       px,
       py,
+      rectW: rect.width,
+      rectH: rect.height,
+      inside: px >= 0 && px <= rect.width && py >= 0 && py <= rect.height,
     };
   };
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = toNormalized(e.clientX, e.clientY);
-    activePointersRef.current.set(e.pointerId, { x: pt.px, y: pt.py });
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger twist detection for selected unpinned coil
-    if (activePointersRef.current.size === 2 && selectedCoilId) {
-      const target = coils.find((c) => c.id === selectedCoilId && !c.locked);
-      if (target) {
-        const pts = Array.from(activePointersRef.current.values());
-        pinchTwistStartAngleRef.current =
-          (Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180) / Math.PI;
-        pinchTwistOrigCoilAngleRef.current = target.angle;
-        dragRef.current = null;
-        return;
-      }
+    // Two-finger pinch-to-zoom & pan on the paper
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const startDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const startMidX = (pts[0].x + pts[1].x) / 2;
+      const startMidY = (pts[0].y + pts[1].y) / 2;
+      pinchZoomRef.current = {
+        startDist,
+        startMidX,
+        startMidY,
+        origZoom: viewRef.current.zoom,
+        origPanX: viewRef.current.panX,
+        origPanY: viewRef.current.panY,
+      };
+      dragRef.current = null;
+      return;
     }
 
-    // 1. Check if hitting the rotation handle of the currently selected unpinned coil
+    const pt = toNormalized(e.clientX, e.clientY);
+
+    // 1. Check ONLY the extended rotation handle knob of the selected unpinned coil
+    //    (kept far away from the coil body so dragging never accidentally rotates!)
     if (selectedCoilId) {
       const sel = coils.find((c) => c.id === selectedCoilId && !c.locked);
       if (sel) {
-        const cx = sel.x * canvasSize.w;
-        const cy = sel.y * canvasSize.h;
-        const ringR = Math.max(sel.radius * canvasSize.w * 1.48, 30);
+        const cx = sel.x * pt.rectW;
+        const cy = sel.y * pt.rectH;
+        const pxScale = Math.max(0.65, pt.rectW / 360);
+        const { handleDist, knobR } = getRotateHandleMetrics(sel.radius * pt.rectW, pxScale);
         const rad = (sel.angle * Math.PI) / 180;
-        const kx = cx + Math.cos(rad) * ringR;
-        const ky = cy + Math.sin(rad) * ringR;
+        const kx = cx + Math.cos(rad) * handleDist;
+        const ky = cy + Math.sin(rad) * handleDist;
         const distToKnob = Math.hypot(pt.px - kx, pt.py - ky);
-        const distToRing = Math.abs(Math.hypot(pt.px - cx, pt.py - cy) - ringR);
-        if (distToKnob <= 24 || (distToRing <= 14 && Math.hypot(pt.px - cx, pt.py - cy) > sel.radius * canvasSize.w)) {
+        if (distToKnob <= Math.max(24, knobR + 14)) {
           dragRef.current = {
             mode: "rotate",
             coilId: sel.id,
             pointerId: e.pointerId,
             isTouch: e.pointerType === "touch",
-            startX: pt.px,
-            startY: pt.py,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
             origCoilX: sel.x,
             origCoilY: sel.y,
             origAngle: sel.angle,
             startPointerAngle: (Math.atan2(pt.py - cy, pt.px - cx) * 180) / Math.PI,
+            origPanX: viewRef.current.panX,
+            origPanY: viewRef.current.panY,
+            moved: false,
           };
           return;
         }
       }
     }
 
-    // 2. Check if hitting an unpinned coil (top-most first)
-    const unpinned = coils.filter((c) => !c.locked).reverse();
-    for (const c of unpinned) {
-      const dist = cardDistance(pt.x, pt.y, c.x, c.y);
-      if (dist <= Math.max(c.radius * 1.25, 0.065)) {
-        selectCoil(c.id);
-        dragRef.current = {
-          mode: "move",
-          coilId: c.id,
-          pointerId: e.pointerId,
-          isTouch: e.pointerType === "touch",
-          startX: pt.px,
-          startY: pt.py,
-          origCoilX: c.x,
-          origCoilY: c.y,
-          origAngle: c.angle,
-          startPointerAngle: 0,
-        };
-        return;
-      }
-    }
-
-    // 3. Check if tapping an unfilled blueprint slot (sets color tray highlight + ghost target ring)
-    selectCoil(null);
-    if (!isFreeform && card) {
-      const lockedSet = new Set(coils.filter((c) => c.locked && c.slotId).map((c) => c.slotId));
-      const unfilled = card.slots.filter((sl) => !lockedSet.has(sl.id));
-      let best: BlueprintSlot | null = null;
-      let bestDist = Infinity;
-      for (const sl of unfilled) {
-        const d = cardDistance(pt.x, pt.y, sl.x, sl.y);
-        if (d <= Math.max(sl.radius * 1.35, 0.065) && d < bestDist) {
-          bestDist = d;
-          best = sl;
+    // 2. Check if hitting an unpinned coil body (top-most first) -> drag to move
+    if (pt.inside) {
+      const unpinned = coils.filter((c) => !c.locked).reverse();
+      for (const c of unpinned) {
+        const dist = cardDistance(pt.x, pt.y, c.x, c.y);
+        if (dist <= Math.max(c.radius * 1.28, 0.065)) {
+          selectCoil(c.id);
+          dragRef.current = {
+            mode: "move",
+            coilId: c.id,
+            pointerId: e.pointerId,
+            isTouch: e.pointerType === "touch",
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            origCoilX: c.x,
+            origCoilY: c.y,
+            origAngle: c.angle,
+            startPointerAngle: 0,
+            origPanX: viewRef.current.panX,
+            origPanY: viewRef.current.panY,
+            moved: false,
+          };
+          return;
         }
       }
-      if (best) {
-        selectHintSlot(best.id);
-        quillAudio.playPinchSnap();
-      }
     }
+
+    // 3. Otherwise drag to pan the paper around (or tap to highlight a blueprint slot on pointerUp)
+    dragRef.current = {
+      mode: "pan",
+      pointerId: e.pointerId,
+      isTouch: e.pointerType === "touch",
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origCoilX: 0,
+      origCoilY: 0,
+      origAngle: 0,
+      startPointerAngle: 0,
+      origPanX: viewRef.current.panX,
+      origPanY: viewRef.current.panY,
+      moved: false,
+    };
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const pt = toNormalized(e.clientX, e.clientY);
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
-      activePointersRef.current.set(e.pointerId, { x: pt.px, y: pt.py });
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Handle two-finger twist rotation
-    if (
-      activePointersRef.current.size === 2 &&
-      pinchTwistStartAngleRef.current !== null &&
-      selectedCoilId
-    ) {
+    // Handle two-finger pinch-to-zoom & pan
+    if (activePointersRef.current.size === 2 && pinchZoomRef.current && containerRef.current) {
       const pts = Array.from(activePointersRef.current.values());
-      const curAngle = (Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180) / Math.PI;
-      const delta = curAngle - pinchTwistStartAngleRef.current;
-      updateCoil(selectedCoilId, {
-        angle: normalizeAngle(pinchTwistOrigCoilAngleRef.current + delta),
-      });
+      const curDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const curMidX = (pts[0].x + pts[1].x) / 2;
+      const curMidY = (pts[0].y + pts[1].y) / 2;
+      const pz = pinchZoomRef.current;
+
+      const rect = containerRef.current.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const startRelX = pz.startMidX - centerX;
+      const startRelY = pz.startMidY - centerY;
+      const curRelX = curMidX - centerX;
+      const curRelY = curMidY - centerY;
+
+      const nextZoom = Math.max(0.65, Math.min(2.6, pz.origZoom * (curDist / pz.startDist)));
+      const ratio = nextZoom / pz.origZoom;
+      const nextPanX = curRelX - (startRelX - pz.origPanX) * ratio;
+      const nextPanY = curRelY - (startRelY - pz.origPanY) * ratio;
+      setView(clampView(nextPanX, nextPanY, nextZoom));
       return;
     }
 
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
 
-    if (drag.mode === "move") {
-      // Upward mobile touch offset so finger never obscures the coil
-      const touchLiftY = drag.isTouch ? -38 / canvasSize.h : 0;
-      const dx = (pt.px - drag.startX) / canvasSize.w;
-      const dy = (pt.py - drag.startY) / canvasSize.h;
+    const moveDist = Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY);
+    if (moveDist > 5) {
+      drag.moved = true;
+    }
+
+    if (drag.mode === "pan") {
+      if (!drag.moved) return;
+      const nextPanX = drag.origPanX + (e.clientX - drag.startClientX);
+      const nextPanY = drag.origPanY + (e.clientY - drag.startClientY);
+      setView(clampView(nextPanX, nextPanY, viewRef.current.zoom));
+      return;
+    }
+
+    const pt = toNormalized(e.clientX, e.clientY);
+
+    if (drag.mode === "move" && drag.coilId) {
+      const touchLiftY = drag.isTouch ? -38 / pt.rectH : 0;
+      const dx = (e.clientX - drag.startClientX) / pt.rectW;
+      const dy = (e.clientY - drag.startClientY) / pt.rectH;
       const nextX = Math.max(0.05, Math.min(0.95, drag.origCoilX + dx));
       const nextY = Math.max(0.05, Math.min(0.95, drag.origCoilY + dy + touchLiftY));
       updateCoil(drag.coilId, { x: nextX, y: nextY });
-    } else if (drag.mode === "rotate") {
-      const cx = drag.origCoilX * canvasSize.w;
-      const cy = drag.origCoilY * canvasSize.h;
+    } else if (drag.mode === "rotate" && drag.coilId) {
+      const cx = drag.origCoilX * pt.rectW;
+      const cy = drag.origCoilY * pt.rectH;
       const curAngle = (Math.atan2(pt.py - cy, pt.px - cx) * 180) / Math.PI;
       const delta = curAngle - drag.startPointerAngle;
       updateCoil(drag.coilId, { angle: normalizeAngle(drag.origAngle + delta) });
     }
   };
 
-  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
-      pinchTwistStartAngleRef.current = null;
+      pinchZoomRef.current = null;
     }
 
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     dragRef.current = null;
 
+    if (drag.mode === "pan") {
+      // Quick tap on paper -> deselect coil & highlight any tapped blueprint slot
+      if (!drag.moved) {
+        selectCoil(null);
+        const pt = toNormalized(e.clientX, e.clientY);
+        if (pt.inside && !isFreeform && card) {
+          const lockedSet = new Set(coils.filter((c) => c.locked && c.slotId).map((c) => c.slotId));
+          const unfilled = card.slots.filter((sl) => !lockedSet.has(sl.id));
+          let best: BlueprintSlot | null = null;
+          let bestDist = Infinity;
+          for (const sl of unfilled) {
+            const d = cardDistance(pt.x, pt.y, sl.x, sl.y);
+            if (d <= Math.max(sl.radius * 1.35, 0.065) && d < bestDist) {
+              bestDist = d;
+              best = sl;
+            }
+          }
+          if (best) {
+            selectHintSlot(best.id);
+            quillAudio.playPinchSnap();
+          }
+        }
+      }
+      return;
+    }
+
+    if (!drag.coilId) return;
     const latestCoils = isFreeform
       ? useQuillStore.getState().freeformCoils
       : useQuillStore.getState().placedCoils;
@@ -602,14 +730,28 @@ export function CardCanvas({
     }
   };
 
+  const isViewModified =
+    Math.abs(view.zoom - 1) > 0.04 ||
+    Math.abs(view.panX) > 16 ||
+    Math.abs(view.panY - DEFAULT_PAN_Y) > 20;
+
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-1 items-center justify-center overflow-hidden px-2 py-1"
+      style={{ touchAction: "none" }}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUpOrCancel}
+      onPointerCancel={handlePointerUpOrCancel}
+      className="absolute inset-0 flex cursor-grab items-center justify-center overflow-hidden bg-[#EDE4D4] active:cursor-grabbing"
     >
       <div
-        className="relative rounded-2xl shadow-[0_12px_32px_rgba(62,40,22,0.18)] ring-1 ring-amber-950/15 transition-transform duration-200"
-        style={{ width: canvasSize.w, height: canvasSize.h }}
+        className="relative rounded-2xl shadow-[0_16px_42px_rgba(62,40,22,0.22)] ring-1 ring-amber-950/15 will-change-transform"
+        style={{
+          width: canvasSize.w,
+          height: canvasSize.h,
+          transform: `translate3d(${view.panX}px, ${view.panY}px, 0) scale(${view.zoom})`,
+        }}
       >
         <canvas
           ref={(node) => {
@@ -620,29 +762,39 @@ export function CardCanvas({
           }}
           style={{ width: canvasSize.w, height: canvasSize.h, touchAction: "none" }}
           className="block rounded-2xl select-none"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUpOrCancel}
-          onPointerCancel={handlePointerUpOrCancel}
         />
-
-        {/* Priority Mismatch Feedback Pill */}
-        {mismatchPill && (
-          <div
-            role="status"
-            className="animate-notice-in pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-stone-900/90 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-amber-100 shadow-lg backdrop-blur-sm"
-          >
-            {MISMATCH_LABELS[mismatchPill.reason]}
-          </div>
-        )}
-
-        {/* Combo Streak Badge */}
-        {comboStreak >= 2 && !isFreeform && (
-          <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white shadow-sm">
-            {comboStreak}× Flow
-          </div>
-        )}
       </div>
+
+      {/* Priority Mismatch Feedback Pill (fixed to top of viewport so always visible while zoomed/panned) */}
+      {mismatchPill && (
+        <div
+          role="status"
+          className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900/90 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-amber-100 shadow-lg backdrop-blur-sm"
+        >
+          {MISMATCH_LABELS[mismatchPill.reason]}
+        </div>
+      )}
+
+      {/* Combo Streak Badge */}
+      {comboStreak >= 2 && !isFreeform && (
+        <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-full bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white shadow-sm">
+          {comboStreak}× Flow
+        </div>
+      )}
+
+      {/* Reset Pan/Zoom Pill */}
+      {isViewModified && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => setView({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1 })}
+          className="animate-notice-in absolute top-3 left-3 z-10 flex h-8 items-center gap-1.5 rounded-full bg-[#FBF7F0]/88 px-3 text-[11px] font-bold text-stone-700 shadow-sm ring-1 ring-amber-900/15 backdrop-blur-md transition hover:bg-white active:scale-95"
+          aria-label="Reset paper zoom and position"
+        >
+          <RotateCcw className="h-3.5 w-3.5 text-amber-800" />
+          {Math.round(view.zoom * 100)}%
+        </button>
+      )}
     </div>
   );
 }

@@ -36,6 +36,13 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
+/** Damped spring curve (0 -> 1 with lively overshoot & gentle settle) for shape morphing */
+function springMorphEase(u: number): number {
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return 1 - Math.exp(-6.8 * u) * Math.cos(u * Math.PI * 2.4);
+}
+
 export function WindingWorkbench({
   cardCanvasRef,
 }: {
@@ -154,7 +161,7 @@ export function WindingWorkbench({
       const reduced = prefersReducedMotion();
       sim.fromShape = sim.toShape;
       sim.toShape = workbench.shape;
-      sim.morphDurationMs = reduced ? 1 : 200;
+      sim.morphDurationMs = reduced ? 1 : 360;
       sim.morphElapsedMs = 0;
 
       const nextTight = defaultTightnessForShape(workbench.shape);
@@ -275,9 +282,32 @@ export function WindingWorkbench({
           const H = canvas.height;
           ctx.clearRect(0, 0, W, H);
 
-          const refCardW = W * 4.5;
+          const refCardW = W * 4.4;
           const cx = W / 2;
           const cy = H / 2;
+
+          // Subtle concentric background guide circles for Small and Medium coil sizes
+          const smallR = (COIL_R_MIN + (COIL_R_MAX - COIL_R_MIN) * 0.3) * refCardW;
+          const medR = (COIL_R_MIN + (COIL_R_MAX - COIL_R_MIN) * 0.62) * refCardW;
+          ctx.save();
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.font = "600 13px system-ui, -apple-system, sans-serif";
+          for (const [gr, label] of [
+            [smallR, "S"],
+            [medR, "M"],
+          ] as const) {
+            ctx.strokeStyle = "rgba(120, 90, 60, 0.22)";
+            ctx.lineWidth = 1.6;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(cx, cy, gr, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = "rgba(120, 90, 60, 0.45)";
+            ctx.fillText(label, cx, cy - gr - 8);
+          }
+          ctx.restore();
 
           // Faint ghost target-radius ring if player tapped a blueprint slot
           if (currentHint && !freeform) {
@@ -285,72 +315,66 @@ export function WindingWorkbench({
             const targetColor = getPaperColor(currentHint.colorId);
             ctx.save();
             ctx.strokeStyle = targetColor.hex;
-            ctx.globalAlpha = 0.42;
-            ctx.lineWidth = 2.2;
-            ctx.setLineDash([5, 4]);
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = 2.6;
+            ctx.setLineDash([6, 4]);
             ctx.beginPath();
-            ctx.arc(cx, cy, Math.min(W * 0.45, targetPx), 0, Math.PI * 2);
+            ctx.arc(cx, cy, Math.min(W * 0.46, targetPx), 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.restore();
           }
 
           if (sim.phase === "idle") {
-            // Subtle paper strip tail loaded in the slotted pin so player sees active color
+            // Stationary paper strip loaded from the right side into the slotted pin
             drawTangentPaperStrip(
               ctx,
-              { x: cx + 5, y: cy },
-              -0.35,
-              W * 0.34,
+              { x: cx + 6, y: cy + 3 },
+              0,
+              W * 0.48,
               colorId,
-              0.9,
+              1.1,
             );
           } else if (isDraggingRef.current) {
             // Coil is currently lifted in the player's hand — show faint lifted footprint
             ctx.save();
-            ctx.strokeStyle = "rgba(180, 83, 9, 0.28)";
-            ctx.lineWidth = 2;
-            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = "rgba(180, 83, 9, 0.3)";
+            ctx.lineWidth = 2.2;
+            ctx.setLineDash([5, 5]);
             ctx.beginPath();
-            ctx.arc(cx, cy, Math.min(W * 0.42, sim.targetRadius * refCardW), 0, Math.PI * 2);
+            ctx.arc(cx, cy, Math.min(W * 0.44, sim.targetRadius * refCardW), 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash([]);
             ctx.restore();
           } else {
-            const rPx = sim.targetRadius * refCardW * sim.scaleFactor;
+            const morphU =
+              sim.morphDurationMs > 0
+                ? Math.min(1, sim.morphElapsedMs / sim.morphDurationMs)
+                : 1;
+            const morphBounce =
+              sim.phase !== "winding" && morphU < 1 && sim.fromShape !== sim.toShape
+                ? 1 + 0.075 * Math.exp(-4.5 * morphU) * Math.sin(morphU * Math.PI * 2)
+                : 1;
+            const rPx = sim.targetRadius * refCardW * sim.scaleFactor * morphBounce;
 
-            // Compute live or morphed polylines
+            // Compute live or spring-morphed polylines
             let overridePolys;
             if (sim.phase === "winding") {
               overridePolys = generateCoilPolylines("loose_coil", rPx, sim.turns, 1.0);
-              // Draw tangent paper strip feeding into the outer coil point!
-              const outerLocal = overridePolys.spiral[overridePolys.spiral.length - 1];
-              const prevLocal = overridePolys.spiral[overridePolys.spiral.length - 2];
-              const rot = sim.toolAngle;
-              const cos = Math.cos(rot);
-              const sin = Math.sin(rot);
-              const outerWorld = {
-                x: cx + outerLocal.x * cos - outerLocal.y * sin,
-                y: cy + outerLocal.x * sin + outerLocal.y * cos,
-              };
-              const prevWorld = {
-                x: cx + prevLocal.x * cos - prevLocal.y * sin,
-                y: cy + prevLocal.x * sin + prevLocal.y * cos,
-              };
-              const tangentAngle = Math.atan2(
-                outerWorld.y - prevWorld.y,
-                outerWorld.x - prevWorld.x,
+              // Stationary paper strip feeding straight in from the right side tangent to the growing coil (does NOT rotate)
+              drawTangentPaperStrip(
+                ctx,
+                { x: cx, y: cy + rPx * 0.94 },
+                0,
+                W * 0.52,
+                colorId,
+                1.15,
               );
-              drawTangentPaperStrip(ctx, outerWorld, tangentAngle, W * 0.42, colorId, 1.05);
             } else {
-              const morphU =
-                sim.morphDurationMs > 0
-                  ? Math.min(1, sim.morphElapsedMs / sim.morphDurationMs)
-                  : 1;
               if (morphU < 1 && sim.fromShape !== sim.toShape) {
                 const fromP = generateCoilPolylines(sim.fromShape, rPx, sim.turns, sim.tightness);
                 const toP = generateCoilPolylines(sim.toShape, rPx, sim.turns, sim.tightness);
-                overridePolys = interpolateCoilPolylines(fromP, toP, easeOutBack(morphU, 1.25));
+                overridePolys = interpolateCoilPolylines(fromP, toP, springMorphEase(morphU));
               } else {
                 overridePolys = generateCoilPolylines(sim.toShape, rPx, sim.turns, sim.tightness);
               }
@@ -373,9 +397,9 @@ export function WindingWorkbench({
               W,
               H,
               {
-                scale: sim.scaleFactor,
+                scale: sim.scaleFactor * morphBounce,
                 overridePolylines: overridePolys,
-                pxScale: 1.05,
+                pxScale: 1.2,
               },
             );
           }
@@ -644,9 +668,12 @@ export function WindingWorkbench({
   );
   const isWinding = phaseUi === "winding";
   const isReadyOrSettling = phaseUi === "ready" || phaseUi === "settling" || workbench.ready;
+  const ringProgress = isWinding || isReadyOrSettling ? Math.max(0.05, rollPctUi / 100) : 0;
+  const ringRadius = 48;
+  const ringCircumference = 2 * Math.PI * ringRadius;
 
   return (
-    <div className="relative z-20 flex flex-col gap-1.5 border-t border-amber-900/10 bg-[#FBF7F0]/95 px-2.5 pt-2 pb-1.5 shadow-[0_-6px_24px_rgba(62,40,22,0.08)] backdrop-blur-md">
+    <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 border-t border-amber-900/12 bg-[#FBF7F0]/72 px-2.5 pt-1.5 pb-1.5 shadow-[0_-8px_28px_rgba(62,40,22,0.12)] backdrop-blur-md">
       {/* Contextual Selected Coil Nudge Controls */}
       {selectedUnpinned && (
         <div className="animate-notice-in flex items-center justify-between gap-1.5 rounded-xl bg-amber-100/80 px-2.5 py-1 ring-1 ring-amber-900/10">
@@ -711,8 +738,8 @@ export function WindingWorkbench({
         </div>
       )}
 
-      {/* Row 1: Color Strip Swatch Tray */}
-      <div className="flex items-center gap-1.5 overflow-x-auto py-0.5 no-scrollbar">
+      {/* Row 1: Color Strip Swatch Tray (generous vertical padding so selected ring never clips) */}
+      <div className="flex items-center gap-2 overflow-x-auto px-1.5 py-2 no-scrollbar">
         {paletteIds.map((cid) => {
           const color = getPaperColor(cid);
           const isSelected = workbench.colorId === cid;
@@ -760,28 +787,58 @@ export function WindingWorkbench({
           onPointerMove={handlePadPointerMove}
           onPointerUp={handlePadPointerUp}
           onPointerCancel={handlePadPointerCancel}
-          className={`relative flex h-[82px] flex-1 items-center gap-3 rounded-2xl border-2 px-3 transition-all select-none ${
+          className={`relative flex h-[112px] flex-1 items-center gap-3 rounded-2xl border-2 px-2.5 transition-all select-none ${
             isWinding
-              ? "cursor-wait border-amber-600 bg-amber-50/90 shadow-inner"
+              ? "cursor-wait border-amber-600 bg-amber-50/85 shadow-inner"
               : dragGhost
                 ? "cursor-grabbing border-amber-500/70 bg-amber-50/50 shadow-inner"
                 : workbench.ready
-                  ? "cursor-grab border-emerald-600/60 bg-white shadow-sm hover:border-emerald-600 hover:shadow-md active:cursor-grabbing"
-                  : "cursor-pointer border-dashed border-amber-800/30 bg-[#F5EFE4] hover:border-amber-700/50"
+                  ? "cursor-grab border-emerald-600/60 bg-white/85 shadow-sm hover:border-emerald-600 hover:shadow-md active:cursor-grabbing"
+                  : "cursor-pointer border-dashed border-amber-800/30 bg-[#F5EFE4]/80 hover:border-amber-700/50"
           }`}
         >
-          {/* Live 5-pass 2.5D coil + spinning slotted pin + tangent strip feed */}
-          <div
-            className={`relative flex h-[72px] w-[72px] shrink-0 items-center justify-center overflow-visible rounded-full bg-[#F6F1E7] ring-1 transition-transform duration-150 ${
-              workbench.ready && !dragGhost
-                ? "ring-emerald-600/35 shadow-xs"
-                : "ring-amber-900/15"
-            }`}
-          >
-            <canvas ref={previewCanvasRef} width={144} height={144} className="h-[72px] w-[72px]" />
+          {/* Enlarged live 5-pass 2.5D coil pad + S/M guide circles + outer circular progress ring */}
+          <div className="relative flex h-[102px] w-[102px] shrink-0 items-center justify-center">
+            {/* Circular Progress Bar around the outside of the coil circle */}
+            <svg
+              viewBox="0 0 102 102"
+              className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+              aria-hidden="true"
+            >
+              <circle
+                cx="51"
+                cy="51"
+                r={ringRadius}
+                fill="none"
+                stroke="rgba(180, 140, 95, 0.22)"
+                strokeWidth="4"
+              />
+              <circle
+                cx="51"
+                cy="51"
+                r={ringRadius}
+                fill="none"
+                stroke={activeColor.hex}
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringCircumference * (1 - ringProgress)}
+                className="transition-[stroke-dashoffset] duration-75"
+              />
+            </svg>
+
+            <div
+              className={`relative flex h-[90px] w-[90px] items-center justify-center overflow-hidden rounded-full bg-[#F6F1E7] ring-1 transition-transform duration-150 ${
+                workbench.ready && !dragGhost
+                  ? "ring-emerald-600/35 shadow-xs"
+                  : "ring-amber-900/15"
+              }`}
+            >
+              <canvas ref={previewCanvasRef} width={180} height={180} className="h-[90px] w-[90px]" />
+            </div>
           </div>
 
-          {/* Diegetic status & strip feed */}
+          {/* Diegetic status */}
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center gap-1.5">
               <span
@@ -804,33 +861,22 @@ export function WindingWorkbench({
               )}
             </div>
 
-            {/* Live strip feed meter */}
-            <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-200/90">
-              <div
-                className="h-full rounded-full transition-[width] duration-75"
-                style={{
-                  width: `${isWinding || isReadyOrSettling ? Math.max(8, rollPctUi) : 0}%`,
-                  backgroundColor: activeColor.hex,
-                }}
-              />
-            </div>
-
-            <span className="mt-1 text-[10px] font-medium text-stone-500">
+            <span className="mt-1 text-[11px] font-medium text-stone-600">
               {isWinding
                 ? "Release to spring open"
                 : dragGhost
-                  ? "Drop anywhere on the card"
+                  ? "Drop anywhere on the paper"
                   : workbench.ready
                     ? "Pinch a shape below or drag up"
                     : hintSlot && !isFreeform
-                      ? "Match dashed guide ring"
-                      : "Hold longer for larger coils"}
+                      ? "Match the dashed target ring"
+                      : "S & M guides inside the ring"}
             </span>
           </div>
         </div>
 
         {/* Right Quick Action Stack (44px+ touch targets) */}
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           {workbench.ready ? (
             <>
               <button
@@ -840,7 +886,7 @@ export function WindingWorkbench({
                   const ty = hintSlot && !isFreeform ? hintSlot.y : 0.5;
                   dropCoilAtNormalized(tx, ty);
                 }}
-                className="flex h-9 items-center justify-center gap-1 rounded-xl bg-amber-700 px-3 text-xs font-semibold text-white shadow-xs transition active:scale-95"
+                className="flex h-12 items-center justify-center gap-1 rounded-xl bg-amber-700 px-3 text-xs font-semibold text-white shadow-xs transition active:scale-95"
                 title="Place on card"
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -854,7 +900,7 @@ export function WindingWorkbench({
                   setPhaseUi("idle");
                   quillAudio.playMismatchTap();
                 }}
-                className="flex h-9 items-center justify-center gap-1 rounded-xl bg-stone-200/90 px-3 text-xs font-semibold text-stone-700 transition active:scale-95"
+                className="flex h-12 items-center justify-center gap-1 rounded-xl bg-stone-200/90 px-3 text-xs font-semibold text-stone-700 transition active:scale-95"
                 title="Unroll and start over"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -869,7 +915,7 @@ export function WindingWorkbench({
                 undo();
                 quillAudio.playPinchSnap();
               }}
-              className="flex h-[82px] w-12 flex-col items-center justify-center gap-1 rounded-2xl bg-stone-200/75 text-[10px] font-semibold text-stone-700 transition active:scale-95 disabled:opacity-35"
+              className="flex h-[112px] w-12 flex-col items-center justify-center gap-1 rounded-2xl bg-stone-200/75 text-[10px] font-semibold text-stone-700 transition active:scale-95 disabled:opacity-35"
               aria-label="Undo last action"
             >
               <Undo2 className="h-4 w-4" />
