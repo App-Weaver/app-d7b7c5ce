@@ -5,7 +5,12 @@ import { persist } from "zustand/middleware";
 import { CARD_BY_ID, CARD_LIBRARY } from "@/lib/quill/cards";
 import { CARDSTOCKS, STRIP_FINISHES } from "@/lib/quill/colors";
 import { getDailyChallengeCard, getTodayUtcDateString } from "@/lib/quill/daily";
-import { computeCardScore, normalizeAngle } from "@/lib/quill/geometry";
+import {
+  computeCardScore,
+  defaultTightnessForShape,
+  normalizeAngle,
+  radiusToTurns,
+} from "@/lib/quill/geometry";
 import type {
   CardDefinition,
   CardProgressRecord,
@@ -23,6 +28,8 @@ export type AppView = "play" | "library" | "daily" | "freeform" | "gallery";
 
 export interface WorkbenchCoil {
   radius: number;
+  turns: number;
+  tightness: number;
   shape: ShapeType;
   colorId: string;
   angle: number;
@@ -190,7 +197,7 @@ interface QuillStoreState {
   loadDailyCard: (dateStr?: string) => void;
   setActiveColor: (colorId: string) => void;
   setActiveShape: (shape: ShapeType) => void;
-  setWorkbenchRadius: (radius: number, ready?: boolean) => void;
+  setWorkbenchRadius: (radius: number, ready?: boolean, turns?: number, tightness?: number) => void;
   clearWorkbench: (countAsDiscard?: boolean) => void;
   selectHintSlot: (slotId: string | null) => void;
   selectCoil: (coilId: string | null) => void;
@@ -238,6 +245,8 @@ export const useQuillStore = create<QuillStoreState>()(
       hintSlotId: DEFAULT_CARD.slots[0]?.id ?? null,
       workbench: {
         radius: 0.05,
+        turns: radiusToTurns(0.05),
+        tightness: defaultTightnessForShape(DEFAULT_CARD.slots[0]?.shape ?? "tight_coil"),
         shape: DEFAULT_CARD.slots[0]?.shape ?? "tight_coil",
         colorId: DEFAULT_CARD.slots[0]?.colorId ?? "sunflower",
         angle: 0,
@@ -303,6 +312,8 @@ export const useQuillStore = create<QuillStoreState>()(
           hintSlotId: firstUnfilled?.id ?? null,
           workbench: {
             radius: firstUnfilled?.radius ?? 0.048,
+            turns: radiusToTurns(firstUnfilled?.radius ?? 0.048),
+            tightness: defaultTightnessForShape(firstUnfilled?.shape ?? "loose_coil"),
             shape: firstUnfilled?.shape ?? "loose_coil",
             colorId: firstUnfilled?.colorId ?? card.palette[0],
             angle: 0,
@@ -336,6 +347,8 @@ export const useQuillStore = create<QuillStoreState>()(
           hintSlotId: firstUnfilled?.id ?? null,
           workbench: {
             radius: firstUnfilled?.radius ?? 0.048,
+            turns: radiusToTurns(firstUnfilled?.radius ?? 0.048),
+            tightness: defaultTightnessForShape(firstUnfilled?.shape ?? "loose_coil"),
             shape: firstUnfilled?.shape ?? "loose_coil",
             colorId: firstUnfilled?.colorId ?? card.palette[0],
             angle: 0,
@@ -356,25 +369,33 @@ export const useQuillStore = create<QuillStoreState>()(
 
       setActiveShape: (shape) =>
         set((s) => {
-          // Also morph currently selected unpinned coil if one is selected
+          const nextTightness = defaultTightnessForShape(shape);
           const isFreeform = s.activeView === "freeform";
           if (s.selectedCoilId) {
             const list = isFreeform ? s.freeformCoils : s.placedCoils;
             const target = list.find((c) => c.id === s.selectedCoilId && !c.locked);
             if (target) {
-              const updated = list.map((c) => (c.id === target.id ? { ...c, shape } : c));
+              const updated = list.map((c) =>
+                c.id === target.id ? { ...c, shape, tightness: nextTightness } : c,
+              );
               return {
-                workbench: { ...s.workbench, shape },
+                workbench: { ...s.workbench, shape, tightness: nextTightness },
                 ...(isFreeform ? { freeformCoils: updated } : { placedCoils: updated }),
               };
             }
           }
-          return { workbench: { ...s.workbench, shape } };
+          return { workbench: { ...s.workbench, shape, tightness: nextTightness } };
         }),
 
-      setWorkbenchRadius: (radius, ready = true) =>
+      setWorkbenchRadius: (radius, ready = true, turns, tightness) =>
         set((s) => ({
-          workbench: { ...s.workbench, radius, ready },
+          workbench: {
+            ...s.workbench,
+            radius,
+            turns: turns ?? radiusToTurns(radius),
+            tightness: tightness ?? defaultTightnessForShape(s.workbench.shape),
+            ready,
+          },
         })),
 
       clearWorkbench: (countAsDiscard = false) =>

@@ -6,6 +6,7 @@
 
 class QuillAudioEngine {
   private ctx: AudioContext | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
   private soundEnabled = true;
   private hapticsEnabled = true;
 
@@ -27,6 +28,21 @@ class QuillAudioEngine {
     return this.ctx;
   }
 
+  private ensureNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    // 20ms mono white-noise buffer for crisp 15ms paper-rustle bursts
+    const len = Math.max(1, Math.floor(ctx.sampleRate * 0.02));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buf;
+    return buf;
+  }
+
   private vibrate(pattern: number | number[]) {
     if (!this.hapticsEnabled || typeof navigator === "undefined") return;
     try {
@@ -39,38 +55,53 @@ class QuillAudioEngine {
   }
 
   /**
-   * Soft ascending paper-winding click tick while holding the slotted tool.
+   * Paper-rustle tick while holding the slotted tool:
+   * 15ms bandpass noise burst + subtle rising-pitch paper click every ~60ms.
    * progress in [0, 1].
    */
   playWindTick(progress: number) {
     const ctx = this.ensureContext();
-    this.vibrate(6);
+    this.vibrate(5);
     if (!ctx) return;
 
     const now = ctx.currentTime;
+    const p = Math.max(0, Math.min(1, progress));
+
+    // 1. 15ms bandpass-filtered noise burst (paper rustle)
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.ensureNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass";
+    bp.frequency.setValueAtTime(1400 + p * 2200, now);
+    bp.Q.value = 2.4;
+
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.001, now);
+    noiseGain.gain.linearRampToValueAtTime(0.14, now + 0.003);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.015);
+
+    noise.connect(bp);
+    bp.connect(noiseGain);
+    noiseGain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.016);
+
+    // 2. Subtle rising-pitch tactile tick
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const filter = ctx.createBiquadFilter();
-
+    const oscGain = ctx.createGain();
     osc.type = "triangle";
-    const baseFreq = 320 + progress * 440;
+    const baseFreq = 360 + p * 480;
     osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.72, now + 0.032);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.18, now + 0.015);
 
-    filter.type = "bandpass";
-    filter.frequency.setValueAtTime(1100 + progress * 900, now);
-    filter.Q.value = 1.6;
+    oscGain.gain.setValueAtTime(0.001, now);
+    oscGain.gain.linearRampToValueAtTime(0.045, now + 0.003);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.016);
 
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.075, now + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-
+    osc.connect(oscGain);
+    oscGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.042);
+    osc.stop(now + 0.018);
   }
 
   /**

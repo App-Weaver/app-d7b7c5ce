@@ -18,15 +18,54 @@ export interface Vec2 {
   y: number;
 }
 
+export const SPIRAL_STEPS = 180; // 160-220 steps, identical across all shapes for index-matched morphing
+export const RIM_STEPS = 48; // closed outer rim loop
+export const TURNS_MIN = 2.5;
+export const TURNS_MAX = 6.5;
+
+export interface CoilPolylines {
+  spiral: Vec2[]; // length SPIRAL_STEPS + 1
+  rim: Vec2[]; // length RIM_STEPS
+  hasRim: boolean;
+}
+
 /**
- * Hold-to-roll radius curve: grows smoothly from COIL_R_MIN to COIL_R_MAX
- * over ROLL_DURATION_MS with a slight ease-out curve for fine control on small coils.
+ * Hold-to-roll curve: tracks windElapsed (capped at 2.2s), applies
+ * eased = 1 - (1 - t)^1.35, and maps to both radius (rMin..rMax) and spiral turns (2.5..6.5).
  */
-export function rollDurationToRadius(elapsedMs: number): number {
+export function rollDurationToCurve(elapsedMs: number): {
+  t: number;
+  eased: number;
+  radius: number;
+  turns: number;
+} {
   const t = Math.max(0, Math.min(1, elapsedMs / ROLL_DURATION_MS));
-  // Slight ease-out (pow 0.88 gives finer control early while remaining responsive)
   const eased = 1 - Math.pow(1 - t, 1.35);
-  return COIL_R_MIN + (COIL_R_MAX - COIL_R_MIN) * eased;
+  const radius = COIL_R_MIN + (COIL_R_MAX - COIL_R_MIN) * eased;
+  const turns = TURNS_MIN + (TURNS_MAX - TURNS_MIN) * eased;
+  return { t, eased, radius, turns };
+}
+
+export function rollDurationToRadius(elapsedMs: number): number {
+  return rollDurationToCurve(elapsedMs).radius;
+}
+
+export function radiusToTurns(radius: number): number {
+  const frac = Math.max(0, Math.min(1, (radius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)));
+  return TURNS_MIN + (TURNS_MAX - TURNS_MIN) * frac;
+}
+
+export function defaultTightnessForShape(shape: ShapeType): number {
+  return shape === "tight_coil" ? 0.95 : 0.15;
+}
+
+/**
+ * Overshoot back-out easing for ~200ms shape pinch morphing.
+ */
+export function easeOutBack(t: number, overshoot = 1.35): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const c3 = overshoot + 1;
+  return 1 + c3 * Math.pow(clamped - 1, 3) + overshoot * Math.pow(clamped - 1, 2);
 }
 
 /**
@@ -39,10 +78,6 @@ export function normalizeAngle(deg: number): number {
 
 /**
  * Minimum angular difference in degrees accounting for rotational symmetry fold.
- * fold = 0 -> circular (always 0° difference)
- * fold = 1 -> 360° period
- * fold = 2 -> 180° period
- * fold = 4 -> 90° period
  */
 export function angularDiffForSymmetry(
   angleA: number,
@@ -77,7 +112,6 @@ export function evaluatePlacement(
 
   const tol = TOLERANCE_PRESETS[toleranceMode];
 
-  // Find candidate slots within position tolerance, sorted by distance
   const nearby = unfilledSlots
     .map((slot) => ({ slot, dist: cardDistance(coil.x, coil.y, slot.x, slot.y) }))
     .filter((item) => item.dist <= POS_TOLERANCE * 1.45)
@@ -87,7 +121,6 @@ export function evaluatePlacement(
     return { locked: false };
   }
 
-  // First check if ANY slot within strict posTolerance satisfies all 5 criteria
   for (const { slot, dist } of nearby) {
     if (dist > POS_TOLERANCE) continue;
     const meta = SHAPE_BY_TYPE[slot.shape];
@@ -111,7 +144,6 @@ export function evaluatePlacement(
     }
   }
 
-  // Otherwise give priority mismatch feedback for the closest slot within posTolerance
   const closest = nearby[0];
   if (closest.dist > POS_TOLERANCE * 1.25) {
     return { locked: false };
@@ -176,7 +208,6 @@ export function getAlignmentProximity(
 
 /**
  * Compute card completion accuracy (0..100%) and 1..3 stars.
- * 50% size closeness, 35% rotation accuracy before snap, minus up to 15% for discarded/mismatched coils.
  */
 export function computeCardScore(
   lockedCoils: PlacedCoil[],
@@ -188,7 +219,6 @@ export function computeCardScore(
   const avgAngle =
     lockedCoils.reduce((sum, c) => sum + (c.angleAccuracy ?? 0.9), 0) / lockedCoils.length;
 
-  // Base 15% completion + 50% size + 35% angle - up to 15% penalty
   const raw = 15 + avgSize * 50 + avgAngle * 35;
   const penalty = Math.min(15, discardedOrMismatched * 2.5);
   const accuracy = Math.max(0, Math.min(100, Math.round(raw - penalty)));
@@ -235,180 +265,270 @@ export function snapToNeighborFreeform(
 }
 
 /**
- * Parametric outer contour point for each quilling primitive in local unit space (radius = 1).
- * t in [0, 2*PI). Angle 0 points right (+X), -PI/2 points up (-Y).
+ * Radial-weighted pinch envelope: multiplies pinch deformation by normR^1.4
+ * so outer wraps form sharp creases while the inner core stays circular.
  */
-export function sampleShapeContour(shape: ShapeType, segments = 48): Vec2[] {
-  const pts: Vec2[] = [];
+export function applyRadialPinch(
+  theta: number,
+  r: number,
+  rOuter: number,
+  shape: ShapeType,
+): Vec2 {
+  const normR = rOuter > 0 ? Math.max(0, Math.min(1, r / rOuter)) : 0;
+  const w = Math.pow(normR, 1.4);
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
 
   if (shape === "loose_coil" || shape === "tight_coil") {
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      pts.push({ x: Math.cos(a), y: Math.sin(a) });
-    }
-    return pts;
-  }
-
-  if (shape === "marquise") {
-    // Pointed eye shape along X axis (left/right tips at ±1.35, width ±0.72)
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      const x = 1.32 * c;
-      const y = 0.72 * s * Math.pow(Math.abs(s), 0.25);
-      pts.push({ x, y });
-    }
-    return pts;
+    return { x: r * c, y: r * s };
   }
 
   if (shape === "teardrop") {
-    // Tip points to +X (angle 0 = pointing right; rotates with slot.angle)
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      // Smooth rounded back on -X, pinched tip on +X
-      const pinch = Math.pow(Math.max(0, (1 - c) * 0.5), 0.55);
-      const x = c * 1.15 + 0.18 * (c > 0 ? Math.pow(c, 2) : 0);
-      const y = s * (0.22 + 0.78 * pinch) * 0.92;
-      pts.push({ x: x - 0.12, y });
-    }
-    return pts;
+    const stretch = 1 + 0.58 * Math.pow(Math.max(0, c), 3) * w;
+    const x = r * c * stretch - 0.14 * rOuter * w;
+    const y = r * s * (1 - 0.16 * w);
+    return { x, y };
+  }
+
+  if (shape === "marquise") {
+    const stretch = 1 + 0.58 * Math.pow(Math.abs(c), 3) * w;
+    const x = r * c * stretch;
+    const y = r * s * (1 - 0.16 * w);
+    return { x, y };
   }
 
   if (shape === "curved_teardrop_left" || shape === "curved_teardrop_right") {
-    const dir = shape === "curved_teardrop_left" ? -1 : 1;
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      const pinch = Math.pow(Math.max(0, (1 - c) * 0.5), 0.55);
-      const baseX = c * 1.15 + 0.18 * (c > 0 ? Math.pow(c, 2) : 0) - 0.12;
-      const baseY = s * (0.22 + 0.78 * pinch) * 0.88;
-      // Bend tip along +dir Y
-      const bend = dir * 0.42 * Math.pow(Math.max(0, (baseX + 0.7) / 1.8), 2);
-      pts.push({ x: baseX, y: baseY + bend });
-    }
-    return pts;
+    const flipSign = shape === "curved_teardrop_left" ? -1 : 1;
+    const stretch = 1 + 0.58 * Math.pow(Math.max(0, c), 3) * w;
+    const x = r * c * stretch - 0.14 * rOuter * w;
+    let y = r * s * (1 - 0.16 * w);
+    y += flipSign * 0.35 * rOuter * Math.pow(Math.max(0, x / rOuter), 2);
+    return { x, y };
+  }
+
+  if (shape === "diamond" || shape === "square") {
+    const phase = shape === "square" ? theta - Math.PI / 4 : theta;
+    const corner = Math.pow(Math.abs(Math.cos(2 * phase)), 3);
+    const stretch = 1 + 0.3 * corner * w;
+    return {
+      x: r * c * stretch * 0.94,
+      y: r * s * stretch * 0.94,
+    };
   }
 
   if (shape === "heart") {
-    // Classic parametric heart oriented so cleft is at -Y and tip is at +Y (angle 0 = upright)
-    for (let i = 0; i < segments; i++) {
-      const t = (i / segments) * Math.PI * 2;
-      const x = (16 * Math.pow(Math.sin(t), 3)) / 15.5;
-      const y =
-        -(
-          13 * Math.cos(t) -
-          5 * Math.cos(2 * t) -
-          2 * Math.cos(3 * t) -
-          Math.cos(4 * t)
-        ) / 15.5;
-      pts.push({ x: x * 1.05, y: y * 1.05 - 0.08 });
-    }
-    return pts;
+    // Parametric heart mapped from angle theta, blended smoothly from inner circle via normR^1.4
+    const t = theta + Math.PI / 2;
+    const hx = ((16 * Math.pow(Math.sin(t), 3)) / 15.5) * r;
+    const hy =
+      (-(
+        13 * Math.cos(t) -
+        5 * Math.cos(2 * t) -
+        2 * Math.cos(3 * t) -
+        Math.cos(4 * t)
+      ) /
+        15.5) *
+      r;
+    const cx = r * c;
+    const cy = r * s;
+    return {
+      x: cx * (1 - w) + hx * w,
+      y: cy * (1 - w) + (hy - 0.08 * rOuter * w) * w,
+    };
   }
 
-  if (shape === "square" || shape === "diamond") {
-    // Superellipse with slight pinched corners; diamond is rotated 45°
-    const rot = shape === "diamond" ? Math.PI / 4 : 0;
-    const cosR = Math.cos(rot);
-    const sinR = Math.sin(rot);
-    const n = 3.6;
-    for (let i = 0; i < segments; i++) {
-      const a = (i / segments) * Math.PI * 2;
-      const c = Math.cos(a);
-      const s = Math.sin(a);
-      const lx = Math.sign(c) * Math.pow(Math.abs(c), 2 / n) * 0.96;
-      const ly = Math.sign(s) * Math.pow(Math.abs(s), 2 / n) * 0.96;
-      pts.push({
-        x: lx * cosR - ly * sinR,
-        y: lx * sinR + ly * cosR,
-      });
-    }
-    return pts;
-  }
-
-  // s_scroll: outer capsule bounding silhouette for blueprint & hit test
-  for (let i = 0; i < segments; i++) {
-    const a = (i / segments) * Math.PI * 2;
-    const x = 1.25 * Math.cos(a);
-    const y = 0.68 * Math.sin(a) + 0.16 * Math.sin(2 * a);
-    pts.push({ x, y });
-  }
-  return pts;
+  // Fallback circular
+  return { x: r * c, y: r * s };
 }
 
 /**
- * Sample an Archimedean spiral constrained smoothly inside a shape's contour.
- * Used by the 2.5D paper-quilling renderer for authentic rolled paper turns.
+ * Sample an Open S-Scroll into exactly SPIRAL_STEPS + 1 points (two opposing half-size
+ * spirals joined by a smooth S-curve) plus RIM_STEPS points for index-matched morphing.
  */
-export function sampleInnerSpiral(
+function generateSScrollPolylines(rOuter: number, turns: number): CoilPolylines {
+  const spiral: Vec2[] = [];
+  const halfSteps = 72; // left curl: 73 pts, right curl: 73 pts, bridge: 35 pts -> 181 total
+  const bridgeSteps = SPIRAL_STEPS - halfSteps * 2;
+  const subR = rOuter * 0.52;
+  const subTurns = Math.max(1.3, turns * 0.42);
+  const cxOffset = rOuter * 0.6;
+  const cyOffset = rOuter * 0.16;
+
+  // Left half-spiral (center -> outer join)
+  for (let i = 0; i <= halfSteps; i++) {
+    const u = i / halfSteps;
+    const theta = u * subTurns * Math.PI * 2;
+    const r = subR * (0.14 + 0.86 * Math.pow(u, 0.85));
+    spiral.push({
+      x: -cxOffset - Math.cos(theta) * r,
+      y: -cyOffset - Math.sin(theta) * r,
+    });
+  }
+
+  // Smooth cubic S-curve joining left curl outer end to right curl outer end
+  const p0 = spiral[spiral.length - 1];
+  const endTheta = subTurns * Math.PI * 2;
+  const p3 = {
+    x: cxOffset + Math.cos(endTheta) * subR,
+    y: cyOffset + Math.sin(endTheta) * subR,
+  };
+  const p1 = { x: p0.x + rOuter * 0.45, y: p0.y - rOuter * 0.55 };
+  const p2 = { x: p3.x - rOuter * 0.45, y: p3.y + rOuter * 0.55 };
+
+  for (let i = 1; i < bridgeSteps; i++) {
+    const t = i / bridgeSteps;
+    const mt = 1 - t;
+    const x =
+      mt * mt * mt * p0.x +
+      3 * mt * mt * t * p1.x +
+      3 * mt * t * t * p2.x +
+      t * t * t * p3.x;
+    const y =
+      mt * mt * mt * p0.y +
+      3 * mt * mt * t * p1.y +
+      3 * mt * t * t * p2.y +
+      t * t * t * p3.y;
+    spiral.push({ x, y });
+  }
+
+  // Right half-spiral (outer join -> center)
+  for (let i = halfSteps; i >= 0; i--) {
+    const u = i / halfSteps;
+    const theta = u * subTurns * Math.PI * 2;
+    const r = subR * (0.14 + 0.86 * Math.pow(u, 0.85));
+    spiral.push({
+      x: cxOffset + Math.cos(theta) * r,
+      y: cyOffset + Math.sin(theta) * r,
+    });
+  }
+
+  // Rim silhouette (used for blueprint underprinting & morph interpolation)
+  const rim: Vec2[] = [];
+  for (let i = 0; i < RIM_STEPS; i++) {
+    const a = (i / RIM_STEPS) * Math.PI * 2;
+    rim.push({
+      x: rOuter * 1.18 * Math.cos(a),
+      y: rOuter * 0.65 * Math.sin(a) + rOuter * 0.14 * Math.sin(2 * a),
+    });
+  }
+
+  return { spiral, rim, hasRim: false };
+}
+
+/**
+ * Generate one base Archimedean spiral polyline (SPIRAL_STEPS = 180) plus a closed
+ * outer rim loop (RIM_STEPS = 48) in local coordinates scaled to rOuter.
+ */
+export function generateCoilPolylines(
   shape: ShapeType,
+  rOuter: number,
   turns: number,
-  stepsPerTurn = 26,
-): Vec2[] {
+  tightness: number,
+): CoilPolylines {
   if (shape === "s_scroll") {
-    // Open S-scroll: two opposing mini-spirals connected by an S-curve
+    return generateSScrollPolylines(rOuter, turns);
+  }
+
+  const clampedTight = Math.max(0.05, Math.min(1, tightness));
+  const rInner = rOuter * (0.14 + (1 - clampedTight) * 0.08);
+  const spacingPower = 0.65 + clampedTight * 0.55;
+
+  const spiral: Vec2[] = new Array(SPIRAL_STEPS + 1);
+  for (let i = 0; i <= SPIRAL_STEPS; i++) {
+    const u = i / SPIRAL_STEPS;
+    const theta = u * turns * Math.PI * 2;
+    const r = rInner + (rOuter - rInner) * Math.pow(u, spacingPower);
+    spiral[i] = applyRadialPinch(theta, r, rOuter, shape);
+  }
+
+  const rim: Vec2[] = new Array(RIM_STEPS);
+  for (let i = 0; i < RIM_STEPS; i++) {
+    const theta = (i / RIM_STEPS) * Math.PI * 2;
+    rim[i] = applyRadialPinch(theta, rOuter, rOuter, shape);
+  }
+
+  return { spiral, rim, hasRim: true };
+}
+
+/**
+ * Linearly interpolate (x, y) per index between fromShape and toShape polylines.
+ */
+export function interpolateCoilPolylines(
+  from: CoilPolylines,
+  to: CoilPolylines,
+  t: number,
+): CoilPolylines {
+  const spiral: Vec2[] = new Array(to.spiral.length);
+  for (let i = 0; i < to.spiral.length; i++) {
+    const a = from.spiral[i] ?? to.spiral[i];
+    const b = to.spiral[i];
+    spiral[i] = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+    };
+  }
+
+  const rim: Vec2[] = new Array(to.rim.length);
+  for (let i = 0; i < to.rim.length; i++) {
+    const a = from.rim[i] ?? to.rim[i];
+    const b = to.rim[i];
+    rim[i] = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+    };
+  }
+
+  return {
+    spiral,
+    rim,
+    hasRim: t < 0.5 ? from.hasRim : to.hasRim,
+  };
+}
+
+/**
+ * Rotate local polyline points into world-space (cx, cy, angleDeg) BEFORE applying
+ * directional world-space shadow/sidewall/rim offsets.
+ */
+export function transformPolylineToWorld(
+  pts: Vec2[],
+  cx: number,
+  cy: number,
+  angleDeg: number,
+): Vec2[] {
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const out: Vec2[] = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    out[i] = {
+      x: cx + p.x * cos - p.y * sin,
+      y: cy + p.x * sin + p.y * cos,
+    };
+  }
+  return out;
+}
+
+/**
+ * Unit-space outer contour (radius = 1) for blueprint underprinting slots.
+ */
+export function sampleShapeContour(shape: ShapeType, segments = RIM_STEPS): Vec2[] {
+  if (shape === "s_scroll") {
     const pts: Vec2[] = [];
-    const subSteps = 32;
-    // Left curl
-    for (let i = subSteps; i >= 0; i--) {
-      const frac = i / subSteps;
-      const theta = frac * Math.PI * 3.1;
-      const r = 0.08 + frac * 0.44;
+    for (let i = 0; i < segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
       pts.push({
-        x: -0.62 - Math.cos(theta) * r,
-        y: -0.14 - Math.sin(theta) * r,
-      });
-    }
-    // Connecting S spine
-    for (let i = 1; i < 10; i++) {
-      const t = i / 10;
-      const x = -0.58 + t * 1.16;
-      const y = -0.56 * Math.cos(t * Math.PI);
-      pts.push({ x, y });
-    }
-    // Right curl
-    for (let i = 0; i <= subSteps; i++) {
-      const frac = i / subSteps;
-      const theta = frac * Math.PI * 3.1;
-      const r = 0.44 * (1 - frac) + 0.08;
-      pts.push({
-        x: 0.62 + Math.cos(theta) * r,
-        y: 0.14 + Math.sin(theta) * r,
+        x: 1.18 * Math.cos(a),
+        y: 0.65 * Math.sin(a) + 0.14 * Math.sin(2 * a),
       });
     }
     return pts;
   }
 
-  const contour = sampleShapeContour(shape, 72);
-  const totalSteps = Math.max(24, Math.round(turns * stepsPerTurn));
-  const pts: Vec2[] = [];
-
-  for (let i = 0; i <= totalSteps; i++) {
-    const frac = i / totalSteps; // 0 (center) -> 1 (outer wall)
-    const theta = frac * turns * Math.PI * 2;
-    // Find corresponding point on outer contour at angle theta
-    const normA = ((theta % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    const idxF = (normA / (Math.PI * 2)) * contour.length;
-    const i0 = Math.floor(idxF) % contour.length;
-    const i1 = (i0 + 1) % contour.length;
-    const blend = idxF - Math.floor(idxF);
-    const cx = contour[i0].x * (1 - blend) + contour[i1].x * blend;
-    const cy = contour[i0].y * (1 - blend) + contour[i1].y * blend;
-
-    // Inner turns stay rounder like real rolled paper, outer turns conform to pinched wall
-    const morph = Math.pow(frac, 1.35);
-    const circleX = Math.cos(theta) * 0.92;
-    const circleY = Math.sin(theta) * 0.92;
-    const scale = 0.12 + frac * 0.86;
-    pts.push({
-      x: (circleX * (1 - morph) + cx * morph) * scale,
-      y: (circleY * (1 - morph) + cy * morph) * scale,
-    });
+  const pts: Vec2[] = new Array(segments);
+  for (let i = 0; i < segments; i++) {
+    const theta = (i / segments) * Math.PI * 2;
+    pts[i] = applyRadialPinch(theta, 1, 1, shape);
   }
-
   return pts;
 }

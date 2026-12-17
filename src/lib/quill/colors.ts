@@ -103,9 +103,9 @@ export const CARDSTOCKS: CardstockSpec[] = [
   {
     id: "cream_cotton",
     name: "Cream Cotton",
-    baseHex: "#F8F3E8",
-    grainLight: "#FFFDF7",
-    grainDark: "#E4D9C4",
+    baseHex: "#F6F1E7",
+    grainLight: "#FCF9F2",
+    grainDark: "#E6DDD0",
     borderHex: "#DDD0B8",
     isDark: false,
     unlockRequirement: { type: "default", label: "Starter paper" },

@@ -5,27 +5,41 @@ import { RotateCcw, RotateCw, Trash2, Undo2, Sparkles } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
 import { getPaperColor, PAPER_COLORS, SHAPE_LIST } from "@/lib/quill/colors";
 import {
+  defaultTightnessForShape,
+  easeOutBack,
   evaluatePlacement,
-  rollDurationToRadius,
+  generateCoilPolylines,
+  interpolateCoilPolylines,
+  rollDurationToCurve,
   snapToNeighborFreeform,
+  TURNS_MIN,
 } from "@/lib/quill/geometry";
-import { drawQuilledCoil } from "@/lib/quill/renderer";
-import { COIL_R_MAX, COIL_R_MIN, type PlacedCoil } from "@/lib/quill/types";
+import { drawQuilledCoil, drawTangentPaperStrip } from "@/lib/quill/renderer";
+import {
+  COIL_R_MAX,
+  COIL_R_MIN,
+  ROLL_DURATION_MS,
+  type PlacedCoil,
+  type ShapeType,
+} from "@/lib/quill/types";
 import { useQuillStore } from "@/store/use-quill-store";
 import { ShapeIcon } from "./shape-icon";
+
+type RollPhase = "idle" | "winding" | "settling" | "ready";
 
 function makeCoilId(): string {
   return `coil_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function nowMs(): number {
-  return performance.now();
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 }
 
 export function WindingWorkbench({
   cardCanvasRef,
 }: {
-  cardCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
+  cardCanvasRef: React.RefObject<HTMLCanvasElement | null>;
 }) {
   const activeView = useQuillStore((s) => s.activeView);
   const activeFinish = useQuillStore((s) => s.activeFinish);
@@ -52,19 +66,20 @@ export function WindingWorkbench({
 
   const isFreeform = activeView === "freeform";
   const card = getActiveCard();
-  const hintSlot = !isFreeform && card && hintSlotId
-    ? card.slots.find((sl) => sl.id === hintSlotId) ?? null
-    : null;
+  const hintSlot =
+    !isFreeform && card && hintSlotId
+      ? card.slots.find((sl) => sl.id === hintSlotId) ?? null
+      : null;
 
   const paletteIds = isFreeform
     ? PAPER_COLORS.map((c) => c.id)
     : card?.palette ?? PAPER_COLORS.slice(0, 6).map((c) => c.id);
 
-  // Winding state
-  const [isRolling, setIsRolling] = useState(false);
-  const [liveRadius, setLiveRadius] = useState(workbench.radius);
-  const [toolSpinDeg, setToolSpinDeg] = useState(0);
-  const [settlePop, setSettlePop] = useState(false);
+  // React UI display state for labels & meter (synchronized from the 4-state rAF loop)
+  const [phaseUi, setPhaseUi] = useState<RollPhase>(workbench.ready ? "ready" : "idle");
+  const [rollPctUi, setRollPctUi] = useState(() =>
+    Math.round(((workbench.radius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100),
+  );
 
   // Dragging rolled coil directly from workbench onto card canvas
   const [dragGhost, setDragGhost] = useState<{
@@ -74,96 +89,304 @@ export function WindingWorkbench({
     isTouch: boolean;
   } | null>(null);
 
-  const rollStartRef = useRef<number>(0);
-  const lastTickStepRef = useRef<number>(-1);
-  const rafRef = useRef<number>(0);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const ghostCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const displayedRadius = isRolling ? liveRadius : workbench.radius;
+  // 4-state rAF simulation state (idle -> winding -> settling -> ready)
+  const simRef = useRef<{
+    phase: RollPhase;
+    windElapsedMs: number;
+    lastTickMs: number;
+    toolAngle: number; // radians
+    targetRadius: number;
+    turns: number;
+    scaleFactor: number;
+    tightness: number;
+    targetTightness: number;
+    settleElapsedMs: number;
+    // Shape pinch morphing (200ms with overshoot)
+    fromShape: ShapeType;
+    toShape: ShapeType;
+    morphElapsedMs: number;
+    morphDurationMs: number;
+    // Smooth tightness spring when toggling Tight Coil in ready state
+    tightnessSpringFrom: number;
+    tightnessSpringTo: number;
+    tightnessSpringElapsedMs: number;
+    tightnessSpringDurationMs: number;
+  }>({
+    phase: workbench.ready ? "ready" : "idle",
+    windElapsedMs: 0,
+    lastTickMs: 0,
+    toolAngle: 0,
+    targetRadius: workbench.radius,
+    turns: workbench.turns,
+    scaleFactor: 1.0,
+    tightness: workbench.tightness,
+    targetTightness: workbench.tightness,
+    settleElapsedMs: 0,
+    fromShape: workbench.shape,
+    toShape: workbench.shape,
+    morphElapsedMs: 200,
+    morphDurationMs: 200,
+    tightnessSpringFrom: workbench.tightness,
+    tightnessSpringTo: workbench.tightness,
+    tightnessSpringElapsedMs: 260,
+    tightnessSpringDurationMs: 260,
+  });
 
-  // Animate hold-to-roll growth + ascending Web Audio paper-click ticks
+  // Sync external store clears (e.g., after placing coil or switching cards) into simRef
   useEffect(() => {
-    if (!isRolling) return;
-    rollStartRef.current = performance.now();
-    lastTickStepRef.current = -1;
+    const sim = simRef.current;
+    if (!workbench.ready && (sim.phase === "ready" || sim.phase === "settling")) {
+      sim.phase = "idle";
+      sim.scaleFactor = 1.0;
+      sim.windElapsedMs = 0;
+    }
+  }, [workbench.ready]);
 
-    const step = (now: number) => {
-      const elapsed = now - rollStartRef.current;
-      const r = rollDurationToRadius(elapsed);
-      setLiveRadius(r);
-      setToolSpinDeg((prev) => (prev + 11) % 360);
+  // Trigger 200ms overshoot shape morph + tightness spring whenever shape changes
+  useEffect(() => {
+    const sim = simRef.current;
+    if (sim.toShape !== workbench.shape) {
+      const reduced = prefersReducedMotion();
+      sim.fromShape = sim.toShape;
+      sim.toShape = workbench.shape;
+      sim.morphDurationMs = reduced ? 1 : 200;
+      sim.morphElapsedMs = 0;
 
-      const progress = (r - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN);
-      const tickStep = Math.floor(progress * 14);
-      if (tickStep > lastTickStepRef.current) {
-        lastTickStepRef.current = tickStep;
-        quillAudio.playWindTick(progress);
+      const nextTight = defaultTightnessForShape(workbench.shape);
+      sim.targetTightness = nextTight;
+      if (sim.phase === "ready") {
+        sim.tightnessSpringFrom = sim.tightness;
+        sim.tightnessSpringTo = nextTight;
+        sim.tightnessSpringDurationMs = reduced ? 1 : 260;
+        sim.tightnessSpringElapsedMs = 0;
       }
-
-      rafRef.current = window.requestAnimationFrame(step);
-    };
-
-    rafRef.current = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(rafRef.current);
-  }, [isRolling]);
-
-  // Render live 2.5D coil preview inside the winding pad canvas
-  useEffect(() => {
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const W = canvas.width;
-    const H = canvas.height;
-    ctx.clearRect(0, 0, W, H);
-
-    // Reference scale: card width ~ 300px -> coil radius 0.085 maps to ~44% of pad radius
-    const refCardW = W * 4.4;
-
-    // Faint ghost target-radius ring if user recently tapped a blueprint slot
-    if (hintSlot && !isFreeform) {
-      const targetPx = hintSlot.radius * refCardW;
-      const targetColor = getPaperColor(hintSlot.colorId);
-      ctx.save();
-      ctx.strokeStyle = targetColor.hex;
-      ctx.globalAlpha = 0.42;
-      ctx.lineWidth = 2.2;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.arc(W / 2, H / 2, Math.min(W * 0.45, targetPx), 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
     }
+  }, [workbench.shape]);
 
-    if (isRolling || workbench.ready) {
-      drawQuilledCoil(
-        ctx,
-        {
-          x: 0.5,
-          y: 0.5,
-          radius: displayedRadius,
-          angle: 0,
-          shape: isRolling ? "loose_coil" : workbench.shape,
-          colorId: workbench.colorId,
-          finish: activeFinish,
-        },
-        refCardW,
-        H,
-        { cardstockBaseHex: "#FBF7F0" },
-      );
-    }
-  }, [
-    displayedRadius,
-    isRolling,
-    workbench.ready,
-    workbench.shape,
-    workbench.colorId,
-    activeFinish,
+  // Latest props ref so the continuous 60fps rAF loop never stales
+  const latestRef = useRef({
+    colorId: workbench.colorId,
+    finish: activeFinish,
     hintSlot,
     isFreeform,
-  ]);
+  });
+  useEffect(() => {
+    latestRef.current = {
+      colorId: workbench.colorId,
+      finish: activeFinish,
+      hintSlot,
+      isFreeform,
+    };
+  }, [workbench.colorId, activeFinish, hintSlot, isFreeform]);
+
+  // Main 4-state requestAnimationFrame loop (idle -> winding -> settling -> ready)
+  useEffect(() => {
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastUiSync = 0;
+
+    const frame = (now: number) => {
+      const dtMs = Math.min(48, Math.max(0, now - lastTime));
+      const dt = dtMs / 1000;
+      lastTime = now;
+
+      const sim = simRef.current;
+      const { colorId, finish, hintSlot: currentHint, isFreeform: freeform } = latestRef.current;
+
+      // --- STATE UPDATE ---
+      if (sim.phase === "winding") {
+        sim.windElapsedMs = Math.min(ROLL_DURATION_MS, sim.windElapsedMs + dtMs);
+        const curve = rollDurationToCurve(sim.windElapsedMs);
+        sim.targetRadius = curve.radius;
+        sim.turns = curve.turns;
+        sim.scaleFactor = 0.78;
+        sim.tightness = 1.0;
+        sim.toolAngle = (sim.toolAngle + 14 * dt) % (Math.PI * 2);
+
+        // Fire Web Audio paper-rustle tick every ~60ms while winding
+        if (now - sim.lastTickMs >= 60 && sim.windElapsedMs < ROLL_DURATION_MS) {
+          sim.lastTickMs = now;
+          quillAudio.playWindTick(curve.t);
+        }
+
+        if (now - lastUiSync > 50) {
+          lastUiSync = now;
+          setRollPctUi(
+            Math.round(((sim.targetRadius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100),
+          );
+        }
+      } else if (sim.phase === "settling") {
+        const reduced = prefersReducedMotion();
+        const duration = reduced ? 1 : 280;
+        sim.settleElapsedMs = Math.min(duration, sim.settleElapsedMs + dtMs);
+        const u = sim.settleElapsedMs / duration;
+
+        // Damped spring from 0.78 -> 1.0 with brief ~1.04 overshoot
+        const damping = Math.exp(-5.4 * u);
+        const osc = Math.cos(u * Math.PI * 2.15);
+        sim.scaleFactor = 1.0 - 0.22 * damping * osc;
+
+        // Smoothly uncoil tightness from 1.0 -> targetTightness (0.15 loose or 0.95 tight)
+        const easeOut = 1 - Math.pow(1 - u, 2.4);
+        sim.tightness = 1.0 + (sim.targetTightness - 1.0) * easeOut;
+
+        if (u >= 1) {
+          sim.scaleFactor = 1.0;
+          sim.tightness = sim.targetTightness;
+          sim.phase = "ready";
+          setPhaseUi("ready");
+        }
+      } else if (sim.phase === "ready") {
+        // Spring tightness when toggling Tight Coil <-> Loose/Pinched shapes
+        if (sim.tightnessSpringElapsedMs < sim.tightnessSpringDurationMs) {
+          sim.tightnessSpringElapsedMs = Math.min(
+            sim.tightnessSpringDurationMs,
+            sim.tightnessSpringElapsedMs + dtMs,
+          );
+          const u = sim.tightnessSpringElapsedMs / sim.tightnessSpringDurationMs;
+          const eased = easeOutBack(u, 0.9);
+          sim.tightness = Math.max(
+            0.08,
+            Math.min(
+              1.0,
+              sim.tightnessSpringFrom +
+                (sim.tightnessSpringTo - sim.tightnessSpringFrom) * eased,
+            ),
+          );
+        }
+      }
+
+      // Advance shape pinch morph tween (0 -> 1 over ~200ms with overshoot)
+      if (sim.morphElapsedMs < sim.morphDurationMs) {
+        sim.morphElapsedMs = Math.min(sim.morphDurationMs, sim.morphElapsedMs + dtMs);
+      }
+
+      // --- RENDER PAD CANVAS ---
+      const canvas = previewCanvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const W = canvas.width;
+          const H = canvas.height;
+          ctx.clearRect(0, 0, W, H);
+
+          const refCardW = W * 4.4;
+          const cx = W / 2;
+          const cy = H / 2;
+
+          // Faint ghost target-radius ring if player tapped a blueprint slot
+          if (currentHint && !freeform) {
+            const targetPx = currentHint.radius * refCardW;
+            const targetColor = getPaperColor(currentHint.colorId);
+            ctx.save();
+            ctx.strokeStyle = targetColor.hex;
+            ctx.globalAlpha = 0.42;
+            ctx.lineWidth = 2.2;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.arc(cx, cy, Math.min(W * 0.45, targetPx), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+
+          if (sim.phase !== "idle") {
+            const rPx = sim.targetRadius * refCardW * sim.scaleFactor;
+
+            // Compute live or morphed polylines
+            let overridePolys;
+            if (sim.phase === "winding") {
+              overridePolys = generateCoilPolylines("loose_coil", rPx, sim.turns, 1.0);
+              // Draw tangent paper strip feeding into the outer coil point!
+              const outerLocal = overridePolys.spiral[overridePolys.spiral.length - 1];
+              const prevLocal = overridePolys.spiral[overridePolys.spiral.length - 2];
+              const rot = sim.toolAngle;
+              const cos = Math.cos(rot);
+              const sin = Math.sin(rot);
+              const outerWorld = {
+                x: cx + outerLocal.x * cos - outerLocal.y * sin,
+                y: cy + outerLocal.x * sin + outerLocal.y * cos,
+              };
+              const prevWorld = {
+                x: cx + prevLocal.x * cos - prevLocal.y * sin,
+                y: cy + prevLocal.x * sin + prevLocal.y * cos,
+              };
+              const tangentAngle = Math.atan2(
+                outerWorld.y - prevWorld.y,
+                outerWorld.x - prevWorld.x,
+              );
+              drawTangentPaperStrip(ctx, outerWorld, tangentAngle, W * 0.42, colorId, 1.0);
+            } else {
+              const morphU =
+                sim.morphDurationMs > 0
+                  ? Math.min(1, sim.morphElapsedMs / sim.morphDurationMs)
+                  : 1;
+              if (morphU < 1 && sim.fromShape !== sim.toShape) {
+                const fromP = generateCoilPolylines(sim.fromShape, rPx, sim.turns, sim.tightness);
+                const toP = generateCoilPolylines(sim.toShape, rPx, sim.turns, sim.tightness);
+                overridePolys = interpolateCoilPolylines(fromP, toP, easeOutBack(morphU, 1.25));
+              } else {
+                overridePolys = generateCoilPolylines(sim.toShape, rPx, sim.turns, sim.tightness);
+              }
+            }
+
+            drawQuilledCoil(
+              ctx,
+              {
+                x: 0.5,
+                y: 0.5,
+                radius: sim.targetRadius,
+                angle: sim.phase === "winding" ? (sim.toolAngle * 180) / Math.PI : 0,
+                shape: sim.phase === "winding" ? "loose_coil" : sim.toShape,
+                colorId,
+                finish,
+                turns: sim.turns,
+                tightness: sim.tightness,
+              },
+              refCardW,
+              H,
+              {
+                scale: sim.scaleFactor,
+                overridePolylines: overridePolys,
+                pxScale: 0.95,
+              },
+            );
+          }
+
+          // Slotted quilling pin (spins at 14 rad/s during winding, visible in idle/winding)
+          if (sim.phase === "idle" || sim.phase === "winding") {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(sim.toolAngle);
+            // Metallic brass pin shaft with paper slot
+            ctx.fillStyle = "#8C6239";
+            ctx.beginPath();
+            ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = "#FDE68A";
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            // Slotted groove
+            ctx.strokeStyle = "#2A211B";
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.moveTo(-5.5, 0);
+            ctx.lineTo(5.5, 0);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
   // Render floating drag ghost coil when dragging from workbench to card
   useEffect(() => {
@@ -187,12 +410,23 @@ export function WindingWorkbench({
         shape: workbench.shape,
         colorId: workbench.colorId,
         finish: activeFinish,
+        turns: workbench.turns,
+        tightness: workbench.tightness,
       },
       W,
       H,
-      { lifted: true, cardstockBaseHex: "#FBF7F0" },
+      { lifted: true, pxScale: 0.9 },
     );
-  }, [dragGhost, workbench.radius, workbench.shape, workbench.colorId, activeFinish, cardCanvasRef]);
+  }, [
+    dragGhost,
+    workbench.radius,
+    workbench.shape,
+    workbench.colorId,
+    workbench.turns,
+    workbench.tightness,
+    activeFinish,
+    cardCanvasRef,
+  ]);
 
   const dropCoilAtNormalized = (nx: number, ny: number) => {
     const newId = makeCoilId();
@@ -210,14 +444,18 @@ export function WindingWorkbench({
       x: finalX,
       y: finalY,
       radius: workbench.radius,
-      angle: hintSlot && !isFreeform ? 0 : 0,
+      angle: 0,
       shape: workbench.shape,
       colorId: workbench.colorId,
       finish: activeFinish,
+      turns: workbench.turns,
+      tightness: workbench.tightness,
       locked: false,
     };
 
     placeNewCoil(coil);
+    simRef.current.phase = "idle";
+    setPhaseUi("idle");
 
     // Immediately test 5-point lock-in on drop!
     if (!isFreeform && card) {
@@ -254,24 +492,30 @@ export function WindingWorkbench({
     }
   };
 
-  // Pad pointer handlers:
-  // - If coil not ready -> press & hold to wind; release sets radius & springs open
-  // - If coil IS ready -> dragging upward onto card places it directly; quick tap & hold starts a fresh re-roll
-  const padDownTimeRef = useRef<number>(0);
+  // Pad pointer handlers driving idle -> winding -> settling -> ready & drag-to-card
   const padDownPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const padPointerModeRef = useRef<"roll" | "maybe_drag" | "drag" | null>(null);
 
   const handlePadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    padDownTimeRef.current = performance.now();
     padDownPosRef.current = { x: e.clientX, y: e.clientY };
 
     if (workbench.ready) {
       padPointerModeRef.current = "maybe_drag";
     } else {
       padPointerModeRef.current = "roll";
-      setLiveRadius(COIL_R_MIN);
-      setIsRolling(true);
+      const sim = simRef.current;
+      sim.phase = "winding";
+      sim.windElapsedMs = 0;
+      sim.lastTickMs = 0;
+      sim.targetRadius = COIL_R_MIN;
+      sim.turns = TURNS_MIN;
+      sim.scaleFactor = 0.78;
+      sim.tightness = 1.0;
+      sim.toShape = workbench.shape;
+      sim.fromShape = workbench.shape;
+      setPhaseUi("winding");
+      setRollPctUi(0);
     }
   };
 
@@ -305,14 +549,21 @@ export function WindingWorkbench({
     padPointerModeRef.current = null;
 
     if (mode === "roll") {
-      setIsRolling(false);
-      const elapsed = nowMs() - rollStartRef.current;
-      const finalR = rollDurationToRadius(Math.max(120, elapsed));
-      setLiveRadius(finalR);
-      setWorkbenchRadius(finalR, true);
+      const sim = simRef.current;
+      const curve = rollDurationToCurve(Math.max(120, sim.windElapsedMs));
+      const targetTight = defaultTightnessForShape(workbench.shape);
+      sim.targetRadius = curve.radius;
+      sim.turns = curve.turns;
+      sim.targetTightness = targetTight;
+      sim.settleElapsedMs = 0;
+      sim.phase = "settling";
+
+      setPhaseUi("settling");
+      setRollPctUi(
+        Math.round(((curve.radius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100),
+      );
+      setWorkbenchRadius(curve.radius, true, curve.turns, targetTight);
       quillAudio.playReleaseSettle();
-      setSettlePop(true);
-      window.setTimeout(() => setSettlePop(false), 260);
       return;
     }
 
@@ -337,8 +588,10 @@ export function WindingWorkbench({
     }
 
     if (mode === "maybe_drag") {
-      // Quick tap on ready coil -> start fresh re-roll cleanly
+      // Quick tap on ready coil -> unroll cleanly to re-roll
       clearWorkbench(false);
+      simRef.current.phase = "idle";
+      setPhaseUi("idle");
     }
   };
 
@@ -346,9 +599,8 @@ export function WindingWorkbench({
   const selectedUnpinned = (isFreeform ? freeformCoils : placedCoils).find(
     (c) => c.id === selectedCoilId && !c.locked,
   );
-  const rollPercent = Math.round(
-    ((displayedRadius - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100,
-  );
+  const isWinding = phaseUi === "winding";
+  const isReadyOrSettling = phaseUi === "ready" || phaseUi === "settling" || workbench.ready;
 
   return (
     <div className="relative z-20 flex flex-col gap-1.5 border-t border-amber-900/10 bg-[#FBF7F0]/95 px-2.5 pt-2 pb-1.5 shadow-[0_-6px_24px_rgba(62,40,22,0.08)] backdrop-blur-md">
@@ -452,7 +704,6 @@ export function WindingWorkbench({
 
       {/* Row 2: Hold-to-Roll Slotted Quilling Pad + Quick Actions */}
       <div className="flex items-center gap-2.5">
-        {/* Hold-to-Roll Pad */}
         <div
           role="button"
           tabIndex={0}
@@ -467,28 +718,16 @@ export function WindingWorkbench({
           onPointerUp={handlePadPointerUp}
           onPointerCancel={handlePadPointerUp}
           className={`relative flex h-[78px] flex-1 cursor-pointer items-center gap-3 rounded-2xl border-2 px-3 transition-all select-none ${
-            isRolling
+            isWinding
               ? "border-amber-600 bg-amber-50/90 shadow-inner"
               : workbench.ready
                 ? "border-emerald-600/60 bg-white shadow-sm"
                 : "border-dashed border-amber-800/30 bg-[#F5EFE4] hover:border-amber-700/50"
           }`}
         >
-          {/* Live coil + spinning slotted tool */}
-          <div
-            className={`relative flex h-[64px] w-[64px] shrink-0 items-center justify-center rounded-full bg-[#FBF7F0] ring-1 ring-amber-900/15 transition-transform ${
-              settlePop ? "scale-110" : "scale-100"
-            }`}
-          >
-            <canvas ref={previewCanvasRef} width={128} height={128} className="h-16 w-16" />
-            {!workbench.ready && (
-              <div
-                className="pointer-events-none absolute inset-0 flex items-center justify-center"
-                style={{ transform: `rotate(${toolSpinDeg}deg)` }}
-              >
-                <div className="h-5 w-1.5 rounded-full bg-amber-800/80 shadow-xs ring-1 ring-amber-200/70" />
-              </div>
-            )}
+          {/* Live 5-pass 2.5D coil + spinning slotted pin + tangent strip feed */}
+          <div className="relative flex h-[66px] w-[66px] shrink-0 items-center justify-center overflow-visible rounded-full bg-[#F6F1E7] ring-1 ring-amber-900/15">
+            <canvas ref={previewCanvasRef} width={132} height={132} className="h-[66px] w-[66px]" />
           </div>
 
           {/* Diegetic status & strip feed */}
@@ -499,8 +738,8 @@ export function WindingWorkbench({
                 style={{ backgroundColor: activeColor.hex }}
               />
               <span className="truncate text-xs font-bold text-stone-800">
-                {isRolling
-                  ? `Winding… ${rollPercent}%`
+                {isWinding
+                  ? `Winding… ${rollPctUi}%`
                   : workbench.ready
                     ? "Drag onto card"
                     : "Hold to wind coil"}
@@ -512,15 +751,15 @@ export function WindingWorkbench({
               <div
                 className="h-full rounded-full transition-[width] duration-75"
                 style={{
-                  width: `${isRolling || workbench.ready ? Math.max(8, rollPercent) : 0}%`,
+                  width: `${isWinding || isReadyOrSettling ? Math.max(8, rollPctUi) : 0}%`,
                   backgroundColor: activeColor.hex,
                 }}
               />
             </div>
 
             <span className="mt-1 text-[10px] font-medium text-stone-500">
-              {isRolling
-                ? "Release at target ring"
+              {isWinding
+                ? "Release to spring open"
                 : workbench.ready
                   ? "Pinch a shape below or drag up"
                   : hintSlot && !isFreeform
@@ -551,6 +790,8 @@ export function WindingWorkbench({
                 type="button"
                 onClick={() => {
                   clearWorkbench(true);
+                  simRef.current.phase = "idle";
+                  setPhaseUi("idle");
                   quillAudio.playMismatchTap();
                 }}
                 className="flex h-9 items-center justify-center gap-1 rounded-xl bg-stone-200/90 px-3 text-xs font-semibold text-stone-700 transition active:scale-95"

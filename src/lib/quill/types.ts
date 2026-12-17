@@ -102,6 +102,8 @@ export interface PlacedCoil {
   shape: ShapeType;
   colorId: string;
   finish?: StripFinishId;
+  turns?: number; // 2.5..6.5 spiral turns from hold-to-roll
+  tightness?: number; // 0.15 (loose) .. 0.95 (tight)
   locked: boolean;
   sizeAccuracy?: number; // 0..1
   angleAccuracy?: number; // 0..1

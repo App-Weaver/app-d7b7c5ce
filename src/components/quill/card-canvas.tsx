@@ -5,9 +5,14 @@ import { quillAudio } from "@/lib/quill/audio";
 import { CARDSTOCK_BY_ID, getPaperColor } from "@/lib/quill/colors";
 import {
   cardDistance,
+  defaultTightnessForShape,
+  easeOutBack,
   evaluatePlacement,
+  generateCoilPolylines,
   getAlignmentProximity,
+  interpolateCoilPolylines,
   normalizeAngle,
+  radiusToTurns,
   snapToNeighborFreeform,
 } from "@/lib/quill/geometry";
 import {
@@ -57,6 +62,11 @@ export function CardCanvas({
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchTwistStartAngleRef = useRef<number | null>(null);
   const pinchTwistOrigCoilAngleRef = useRef<number>(0);
+  // Active shape pinch morph tweens for unpinned coils on canvas (200ms overshoot)
+  const coilMorphsRef = useRef<
+    Map<string, { fromShape: PlacedCoil["shape"]; toShape: PlacedCoil["shape"]; startMs: number }>
+  >(new Map());
+  const prevShapesRef = useRef<Map<string, PlacedCoil["shape"]>>(new Map());
 
   const [canvasSize, setCanvasSize] = useState({ w: 300, h: 400 });
 
@@ -247,14 +257,46 @@ export function CardCanvas({
             }
           }
 
-          // Unpinned / active coils (drawn on top with lifted shadow & alignment cue)
+          // Track shape changes on unpinned coils to trigger 200ms overshoot pinch morphing
+          const reducedMotion =
+            typeof window !== "undefined" &&
+            window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
           const unpinned = coils.filter((c) => !c.locked);
+          for (const c of unpinned) {
+            const prev = prevShapesRef.current.get(c.id);
+            if (prev && prev !== c.shape && !reducedMotion) {
+              coilMorphsRef.current.set(c.id, {
+                fromShape: prev,
+                toShape: c.shape,
+                startMs: now,
+              });
+            }
+            prevShapesRef.current.set(c.id, c.shape);
+          }
+
+          // Unpinned / active coils (drawn on top with lifted shadow, alignment cue & live morph)
           for (const c of unpinned) {
             const isSelected = c.id === selectedCoilId;
             const isDragging = dragRef.current?.coilId === c.id;
             const align = !isFreeform
               ? getAlignmentProximity(c, unfilledSlots, toleranceMode)
               : { proximity: 0, isAligned: false };
+
+            let overridePolys;
+            const morph = coilMorphsRef.current.get(c.id);
+            if (morph) {
+              const u = Math.min(1, (now - morph.startMs) / 200);
+              if (u >= 1) {
+                coilMorphsRef.current.delete(c.id);
+              } else {
+                const rPx = c.radius * wPx * (isDragging ? 1.05 : 1);
+                const turns = c.turns ?? radiusToTurns(c.radius);
+                const tight = c.tightness ?? defaultTightnessForShape(c.shape);
+                const fromP = generateCoilPolylines(morph.fromShape, rPx, turns, tight);
+                const toP = generateCoilPolylines(morph.toShape, rPx, turns, tight);
+                overridePolys = interpolateCoilPolylines(fromP, toP, easeOutBack(u, 1.25));
+              }
+            }
 
             drawQuilledCoil(
               ctx,
@@ -267,6 +309,7 @@ export function CardCanvas({
                 alignGlow: align.proximity,
                 scale: isDragging ? 1.05 : 1,
                 cardstockBaseHex: stockSpec.baseHex,
+                overridePolylines: overridePolys,
               },
             );
           }

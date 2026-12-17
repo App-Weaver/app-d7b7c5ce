@@ -1,5 +1,13 @@
 import { CARDSTOCK_BY_ID, getPaperColor, SHAPE_BY_TYPE } from "./colors";
-import { sampleInnerSpiral, sampleShapeContour, type Vec2 } from "./geometry";
+import {
+  defaultTightnessForShape,
+  generateCoilPolylines,
+  radiusToTurns,
+  sampleShapeContour,
+  transformPolylineToWorld,
+  type CoilPolylines,
+  type Vec2,
+} from "./geometry";
 import type {
   BlueprintSlot,
   CardDefinition,
@@ -21,39 +29,44 @@ export interface Particle {
   maxLife: number;
 }
 
-// Cache sampled contours & spirals in unit space for 60fps performance
 const contourCache = new Map<ShapeType, Vec2[]>();
-const spiralCache = new Map<string, Vec2[]>();
 
 function getUnitContour(shape: ShapeType): Vec2[] {
   let c = contourCache.get(shape);
   if (!c) {
-    c = sampleShapeContour(shape, 52);
+    c = sampleShapeContour(shape, 48);
     contourCache.set(shape, c);
   }
   return c;
 }
 
-function getUnitSpiral(shape: ShapeType, turns: number): Vec2[] {
-  const key = `${shape}_${turns.toFixed(1)}`;
-  let s = spiralCache.get(key);
-  if (!s) {
-    s = sampleInnerSpiral(shape, turns, 24);
-    spiralCache.set(key, s);
-  }
-  return s;
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace("#", "");
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
 }
 
 function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
+  const { r, g, b } = hexToRgb(hex);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 /**
- * Procedural 300gsm cotton cardstock grain texture rendered onto an offscreen canvas.
+ * Darken a hex color by ~30% for 2.5D vertical paper sidewall shading.
+ */
+function darkenHex(hex: string, factor = 0.3): string {
+  const { r, g, b } = hexToRgb(hex);
+  const scale = 1 - factor;
+  return `rgb(${Math.round(r * scale)}, ${Math.round(g * scale)}, ${Math.round(b * scale)})`;
+}
+
+/**
+ * Pass 1: Procedural cardstock grain (cached offscreen).
+ * Warm base (#F6F1E7 for Cream Cotton), subtle monochrome noise, and ~300 faint
+ * short cotton fibers (3-6% alpha) baked once onto an offscreen canvas.
  */
 export function createCardstockCanvas(
   width: number,
@@ -68,7 +81,7 @@ export function createCardstockCanvas(
 
   const spec = CARDSTOCK_BY_ID[cardstockId] ?? CARDSTOCK_BY_ID.cream_cotton;
 
-  // Base warm cardstock fill with gentle top-left to bottom-right paper vignette
+  // Base warm cardstock fill with gentle top-left (~315°) to bottom-right vignette
   const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
   grad.addColorStop(0, spec.grainLight);
   grad.addColorStop(0.5, spec.baseHex);
@@ -76,24 +89,43 @@ export function createCardstockCanvas(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Deterministic pseudo-random cotton fiber flecks & deckled grain
+  // Subtle monochrome paper tooth noise
   let seed = 1337 + cardstockId.length * 97;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
 
-  const fiberCount = Math.min(4500, Math.round((canvas.width * canvas.height) / 140));
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imgData.data;
+    // Fast deterministic LCG for subtle monochrome paper grain (+/- 4 luma)
+    let nSeed = 424242 + cardstockId.length * 13;
+    for (let i = 0; i < data.length; i += 4) {
+      nSeed = (nSeed * 1664525 + 1013904223) >>> 0;
+      const delta = ((nSeed >>> 24) / 255 - 0.5) * 8;
+      data[i] = Math.max(0, Math.min(255, data[i] + delta));
+      data[i + 1] = Math.max(0, Math.min(255, data[i + 1] + delta));
+      data[i + 2] = Math.max(0, Math.min(255, data[i + 2] + delta));
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } catch {
+    // Ignore getImageData errors in restricted contexts
+  }
+
+  // ~300 faint short cotton fibers (3-6% alpha)
+  const fiberCount = 300;
   for (let i = 0; i < fiberCount; i++) {
     const x = rand() * canvas.width;
     const y = rand() * canvas.height;
-    const len = 1.5 + rand() * 5.5;
+    const len = 3 + rand() * 8;
     const ang = rand() * Math.PI * 2;
+    const alpha = 0.03 + rand() * 0.03; // 3-6% alpha
     const isLight = rand() > 0.5;
     ctx.strokeStyle = isLight
-      ? hexToRgba(spec.grainLight, 0.22)
-      : hexToRgba(spec.grainDark, 0.22);
-    ctx.lineWidth = 0.7;
+      ? `rgba(255, 255, 255, ${alpha.toFixed(3)})`
+      : `rgba(42, 33, 27, ${alpha.toFixed(3)})`;
+    ctx.lineWidth = Math.max(0.7, canvas.width * 0.0014);
     ctx.beginPath();
     ctx.moveTo(x, y);
     ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
@@ -117,6 +149,23 @@ function traceContour(ctx: CanvasRenderingContext2D, pts: Vec2[], rPx: number) {
     ctx.lineTo(pts[i].x * rPx, pts[i].y * rPx);
   }
   ctx.closePath();
+}
+
+function strokeWorldPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: Vec2[],
+  dx: number,
+  dy: number,
+  closed = false,
+) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x + dx, pts[0].y + dy);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i].x + dx, pts[i].y + dy);
+  }
+  if (closed) ctx.closePath();
+  ctx.stroke();
 }
 
 /**
@@ -146,12 +195,10 @@ export function drawBlueprintSlot(
 
   traceContour(ctx, pts, rPx);
 
-  // Soft tinted underprinting (~24-30% alpha fill)
-  const fillAlpha = opts.highlighted ? 0.36 : opts.cardstockIsDark ? 0.32 : 0.24;
+  const fillAlpha = opts.highlighted ? 0.34 : opts.cardstockIsDark ? 0.3 : 0.23;
   ctx.fillStyle = hexToRgba(color.hex, fillAlpha);
   ctx.fill();
 
-  // ~60% alpha colored dashed outline
   ctx.setLineDash([Math.max(3, rPx * 0.16), Math.max(2.5, rPx * 0.11)]);
   ctx.lineWidth = opts.highlighted ? Math.max(2, rPx * 0.085) : Math.max(1.3, rPx * 0.055);
   ctx.strokeStyle = hexToRgba(
@@ -177,7 +224,6 @@ export function drawBlueprintSlot(
     ctx.fill();
   }
 
-  // Highlight pulse ring when player tapped this slot or on first-run onboarding cue
   if (opts.highlighted) {
     const pulse = opts.pulsePhase ?? 0.5;
     ctx.strokeStyle = hexToRgba(color.hex, 0.35 + 0.3 * Math.sin(pulse * Math.PI * 2));
@@ -190,12 +236,14 @@ export function drawBlueprintSlot(
 }
 
 /**
- * Multi-pass 2.5D paper-quilled coil renderer:
- * 1. Directional down-right cast-shadow pass
- * 2. Translucent inner paper cavity backdrop (so locked coils naturally cover blueprint guides)
- * 3. Vertical extruded paper sidewall pass
- * 4. Parametric Archimedean spiral paper strip strokes
- * 5. Outer glued paper wall + top-left specular rim highlight & finish effects
+ * 5-Pass World-Space 2.5D Paper-Quilled Coil Renderer (lit from top-left ~315°):
+ * - Rotates all spiral & rim points into world space BEFORE applying (dx, dy) offsets
+ *   so shadows and sidewalls never spin with the piece!
+ * - Pass 2 (Cast Shadow): Full spiral + rim at (+3.2, +4.2)px placed or (+9, +12)px lifted,
+ *   rgba(38,28,18,0.18) (0.12 lifted), shadowBlur 4px (14px lifted).
+ * - Pass 3 (Paper Sidewall): 2 micro-steps at (+1.5, +1.9)px and (+0.8, +1.0)px darkened ~30%.
+ * - Pass 4 (Top Edge): (0, 0) in true strip color (~2px scaled, round cap/join; diagonal CanvasGradient for metallic finishes).
+ * - Pass 5 (Rim Highlight): (-0.4, -0.5)px with lineWidth * 0.42 in rgba(255,255,255,0.34).
  */
 export function drawQuilledCoil(
   ctx: CanvasRenderingContext2D,
@@ -207,6 +255,8 @@ export function drawQuilledCoil(
     shape: ShapeType;
     colorId: string;
     finish?: StripFinishId;
+    turns?: number;
+    tightness?: number;
   },
   cardW: number,
   cardH: number,
@@ -217,6 +267,8 @@ export function drawQuilledCoil(
     flashAlpha?: number; // 0..1 lock-in flash
     scale?: number;
     cardstockBaseHex?: string;
+    overridePolylines?: CoilPolylines;
+    pxScale?: number; // pixel scale relative to 360px reference card width
   } = {},
 ) {
   const color = getPaperColor(coil.colorId);
@@ -225,180 +277,145 @@ export function drawQuilledCoil(
   const cy = coil.y * cardH;
   const scale = opts.scale ?? 1;
   const rPx = coil.radius * cardW * scale;
-  const rad = (coil.angle * Math.PI) / 180;
   const finish: StripFinishId = coil.finish ?? "matte";
+  const turns = coil.turns ?? radiusToTurns(coil.radius);
+  const tightness = coil.tightness ?? defaultTightnessForShape(coil.shape);
 
-  const pts = getUnitContour(coil.shape);
-  const turns = coil.shape === "tight_coil" ? 6.2 : coil.shape === "s_scroll" ? 3 : 4.2;
-  const spiralPts = getUnitSpiral(coil.shape, turns);
+  // Reference scale so 1px offsets stay crisp across 360px mobile, 2x DPR, and 1200px PNG export
+  const pxScale = opts.pxScale ?? Math.max(0.65, cardW / 360);
+  const lineWidth = Math.max(1.35, 2.0 * pxScale);
 
-  const shadowOffsetX = (opts.lifted ? 0.17 : 0.095) * rPx;
-  const shadowOffsetY = (opts.lifted ? 0.21 : 0.115) * rPx;
-  const wallDepth = Math.max(1.8, rPx * 0.09);
-  const stripWidth = Math.max(1.25, rPx * (coil.shape === "tight_coil" ? 0.088 : 0.072));
+  // Generate or use live-morphed local polylines, then transform into WORLD SPACE first!
+  const localPolys =
+    opts.overridePolylines ?? generateCoilPolylines(coil.shape, rPx, turns, tightness);
+
+  const worldSpiral = transformPolylineToWorld(localPolys.spiral, cx, cy, coil.angle);
+  const worldRim = localPolys.hasRim
+    ? transformPolylineToWorld(localPolys.rim, cx, cy, coil.angle)
+    : null;
 
   ctx.save();
-  ctx.translate(cx, cy);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
   // Subtle glowing alignment cue when approaching a matching slot's pose
   if (opts.alignGlow && opts.alignGlow > 0.15) {
     ctx.save();
-    ctx.rotate(rad);
     ctx.shadowColor = "#F59E0B";
     ctx.shadowBlur = rPx * 0.45 * opts.alignGlow;
     ctx.strokeStyle = hexToRgba("#F59E0B", 0.55 * opts.alignGlow);
-    ctx.lineWidth = Math.max(2, rPx * 0.1);
-    traceContour(ctx, pts, rPx * 1.06);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // PASS 1: Directional down-right cast shadow
-  ctx.save();
-  ctx.translate(shadowOffsetX, shadowOffsetY);
-  ctx.rotate(rad);
-  if (coil.shape === "s_scroll") {
-    ctx.strokeStyle = "rgba(28, 22, 18, 0.24)";
-    ctx.lineWidth = stripWidth * 1.7;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(spiralPts[0].x * rPx, spiralPts[0].y * rPx);
-    for (let i = 1; i < spiralPts.length; i++) {
-      ctx.lineTo(spiralPts[i].x * rPx, spiralPts[i].y * rPx);
-    }
-    ctx.stroke();
-  } else {
-    traceContour(ctx, pts, rPx * 1.01);
-    ctx.fillStyle = opts.lifted ? "rgba(26, 20, 16, 0.24)" : "rgba(26, 20, 16, 0.2)";
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // PASS 2: Opaque interior paper pocket backing (masks blueprint underprinting naturally)
-  if (coil.shape !== "s_scroll") {
-    ctx.save();
-    ctx.rotate(rad);
-    traceContour(ctx, pts, rPx);
-    const cavityGrad = ctx.createRadialGradient(-rPx * 0.25, -rPx * 0.25, rPx * 0.08, 0, 0, rPx * 1.2);
-    if (coil.shape === "tight_coil") {
-      cavityGrad.addColorStop(0, color.highlightHex);
-      cavityGrad.addColorStop(1, color.hex);
-    } else if (finish === "two_tone") {
-      cavityGrad.addColorStop(0, hexToRgba(color.highlightHex, 0.92));
-      cavityGrad.addColorStop(0.55, hexToRgba(color.hex, 0.45));
-      cavityGrad.addColorStop(1, opts.cardstockBaseHex ?? "#F8F3E8");
+    ctx.lineWidth = Math.max(2, lineWidth * 1.6);
+    if (worldRim) {
+      strokeWorldPolyline(ctx, worldRim, 0, 0, true);
     } else {
-      cavityGrad.addColorStop(0, opts.cardstockBaseHex ?? "#F8F3E8");
-      cavityGrad.addColorStop(0.8, hexToRgba(color.hex, 0.22));
-      cavityGrad.addColorStop(1, hexToRgba(color.shadowHex, 0.35));
+      strokeWorldPolyline(ctx, worldSpiral, 0, 0, false);
     }
-    ctx.fillStyle = cavityGrad;
-    ctx.fill();
     ctx.restore();
   }
 
-  // PASS 3: Vertical extruded paper sidewall (down-right offset in darker edge shade)
-  ctx.save();
-  ctx.translate(wallDepth * 0.55, wallDepth * 0.72);
-  ctx.rotate(rad);
-  ctx.strokeStyle = color.shadowHex;
-  ctx.lineWidth = stripWidth * 1.15;
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  ctx.moveTo(spiralPts[0].x * rPx, spiralPts[0].y * rPx);
-  for (let i = 1; i < spiralPts.length; i++) {
-    ctx.lineTo(spiralPts[i].x * rPx, spiralPts[i].y * rPx);
-  }
-  ctx.stroke();
+  // PASS 2: Full-Spiral Cast Shadow in World Space (light passes between loose wraps!)
+  const shDx = (opts.lifted ? 9.0 : 3.2) * pxScale;
+  const shDy = (opts.lifted ? 12.0 : 4.2) * pxScale;
+  const shAlpha = opts.lifted ? 0.12 : 0.18;
+  const shBlur = (opts.lifted ? 14 : 4) * pxScale;
 
-  if (coil.shape !== "s_scroll") {
-    traceContour(ctx, pts, rPx);
-    ctx.lineWidth = stripWidth * 1.3;
-    ctx.stroke();
+  ctx.save();
+  ctx.strokeStyle = `rgba(38, 28, 18, ${shAlpha})`;
+  ctx.lineWidth = lineWidth * 1.15;
+  ctx.shadowColor = `rgba(38, 28, 18, ${shAlpha})`;
+  ctx.shadowBlur = shBlur;
+  strokeWorldPolyline(ctx, worldSpiral, shDx, shDy, false);
+  if (worldRim) {
+    ctx.lineWidth = lineWidth * 1.25;
+    strokeWorldPolyline(ctx, worldRim, shDx, shDy, true);
   }
   ctx.restore();
 
-  // PASS 4: Top paper strip edge (Archimedean spiral strokes)
+  // PASS 3: Paper Sidewall — 2 world-space micro-steps at (+1.5, +1.9)px and (+0.8, +1.0)px darkened ~30%
+  const sidewallColor = darkenHex(color.hex, 0.3);
   ctx.save();
-  ctx.rotate(rad);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
+  ctx.strokeStyle = sidewallColor;
+  for (const [sdx, sdy] of [
+    [1.5 * pxScale, 1.9 * pxScale],
+    [0.8 * pxScale, 1.0 * pxScale],
+  ] as const) {
+    ctx.lineWidth = lineWidth * 1.08;
+    strokeWorldPolyline(ctx, worldSpiral, sdx, sdy, false);
+    if (worldRim) {
+      ctx.lineWidth = lineWidth * 1.18;
+      strokeWorldPolyline(ctx, worldRim, sdx, sdy, true);
+    }
+  }
+  ctx.restore();
 
-  if (finish === "two_tone") {
-    const grad = ctx.createRadialGradient(0, 0, rPx * 0.1, 0, 0, rPx);
-    grad.addColorStop(0, color.highlightHex);
-    grad.addColorStop(0.6, color.hex);
+  // PASS 4: Top Edge at (0, 0) in true strip color (diagonal CanvasGradient for specialty finishes)
+  ctx.save();
+  let topStroke: string | CanvasGradient = color.hex;
+  if (finish === "gold_edge") {
+    const grad = ctx.createLinearGradient(cx - rPx, cy - rPx, cx + rPx, cy + rPx);
+    grad.addColorStop(0, "#FCE7A2");
+    grad.addColorStop(0.35, color.hex);
+    grad.addColorStop(0.65, "#E6B84C");
     grad.addColorStop(1, color.edgeHex);
-    ctx.strokeStyle = grad;
-  } else {
-    ctx.strokeStyle = color.hex;
-  }
-  ctx.lineWidth = stripWidth;
-  ctx.beginPath();
-  ctx.moveTo(spiralPts[0].x * rPx, spiralPts[0].y * rPx);
-  for (let i = 1; i < spiralPts.length; i++) {
-    ctx.lineTo(spiralPts[i].x * rPx, spiralPts[i].y * rPx);
-  }
-  ctx.stroke();
-
-  // Outer pinched paper wall
-  if (coil.shape !== "s_scroll") {
-    traceContour(ctx, pts, rPx);
-    ctx.strokeStyle = color.edgeHex;
-    ctx.lineWidth = stripWidth * 1.18;
-    ctx.stroke();
+    topStroke = grad;
+  } else if (finish === "pearlescent") {
+    const grad = ctx.createLinearGradient(cx - rPx, cy - rPx, cx + rPx, cy + rPx);
+    grad.addColorStop(0, "#FFFDF9");
+    grad.addColorStop(0.35, color.highlightHex);
+    grad.addColorStop(0.7, color.hex);
+    grad.addColorStop(1, color.highlightHex);
+    topStroke = grad;
+  } else if (finish === "two_tone") {
+    const grad = ctx.createLinearGradient(cx - rPx, cy - rPx, cx + rPx, cy + rPx);
+    grad.addColorStop(0, color.highlightHex);
+    grad.addColorStop(0.55, color.hex);
+    grad.addColorStop(1, color.edgeHex);
+    topStroke = grad;
   }
 
-  // PASS 5: Top-left rim highlight on paper edges + specialty finishes
+  ctx.strokeStyle = topStroke;
+  ctx.lineWidth = lineWidth;
+  strokeWorldPolyline(ctx, worldSpiral, 0, 0, false);
+  if (worldRim) {
+    ctx.lineWidth = lineWidth * 1.12;
+    strokeWorldPolyline(ctx, worldRim, 0, 0, true);
+  }
+  ctx.restore();
+
+  // PASS 5: Top-Left Rim Highlight in World Space at (-0.4, -0.5)px with lineWidth * 0.42
   ctx.save();
-  ctx.translate(-wallDepth * 0.25, -wallDepth * 0.25);
   ctx.strokeStyle =
     finish === "gold_edge"
-      ? "rgba(246, 214, 118, 0.9)"
-      : finish === "pearlescent"
-        ? "rgba(255, 250, 245, 0.78)"
-        : hexToRgba(color.highlightHex, 0.58);
-  ctx.lineWidth = Math.max(0.8, stripWidth * (finish === "gold_edge" ? 0.55 : 0.4));
-  if (coil.shape !== "s_scroll") {
-    traceContour(ctx, pts, rPx);
-    ctx.stroke();
-  } else {
-    ctx.beginPath();
-    ctx.moveTo(spiralPts[0].x * rPx, spiralPts[0].y * rPx);
-    for (let i = 1; i < spiralPts.length; i++) {
-      ctx.lineTo(spiralPts[i].x * rPx, spiralPts[i].y * rPx);
-    }
-    ctx.stroke();
-  }
-
-  // Pearlescent sheen band
-  if (finish === "pearlescent" && coil.shape !== "s_scroll") {
-    traceContour(ctx, pts, rPx * 0.96);
-    const pearl = ctx.createLinearGradient(-rPx, -rPx, rPx, rPx);
-    pearl.addColorStop(0, "rgba(255, 255, 255, 0.26)");
-    pearl.addColorStop(0.5, "rgba(230, 244, 255, 0.08)");
-    pearl.addColorStop(1, "rgba(255, 232, 248, 0.2)");
-    ctx.fillStyle = pearl;
-    ctx.fill();
+      ? "rgba(255, 240, 178, 0.58)"
+      : "rgba(255, 255, 255, 0.34)";
+  ctx.lineWidth = Math.max(0.65, lineWidth * 0.42);
+  const rimDx = -0.4 * pxScale;
+  const rimDy = -0.5 * pxScale;
+  strokeWorldPolyline(ctx, worldSpiral, rimDx, rimDy, false);
+  if (worldRim) {
+    strokeWorldPolyline(ctx, worldRim, rimDx, rimDy, true);
   }
   ctx.restore();
 
   // Lock-in flash highlight
   if (opts.flashAlpha && opts.flashAlpha > 0.01) {
-    ctx.strokeStyle = hexToRgba("#FFF7D6", opts.flashAlpha * 0.95);
-    ctx.lineWidth = Math.max(2.5, rPx * 0.14);
-    traceContour(ctx, pts, rPx * (1 + (1 - opts.flashAlpha) * 0.16));
-    ctx.stroke();
+    ctx.save();
+    ctx.strokeStyle = hexToRgba("#FFF7D6", opts.flashAlpha * 0.92);
+    ctx.lineWidth = Math.max(2.2, lineWidth * 1.5);
+    if (worldRim) {
+      strokeWorldPolyline(ctx, worldRim, 0, 0, true);
+    } else {
+      strokeWorldPolyline(ctx, worldSpiral, 0, 0, false);
+    }
+    ctx.restore();
   }
-
-  ctx.restore();
 
   // Selection circular rotation ring & handle (drawn in screen space around unpinned coil)
   if (opts.selected) {
     const ringR = Math.max(rPx * 1.48, 30);
+    const rad = (coil.angle * Math.PI) / 180;
     ctx.save();
+    ctx.translate(cx, cy);
     ctx.strokeStyle = "rgba(180, 83, 9, 0.72)";
     ctx.lineWidth = 2;
     ctx.setLineDash([5, 4]);
@@ -407,7 +424,6 @@ export function drawQuilledCoil(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Rotation knob at current angle
     const kx = Math.cos(rad) * ringR;
     const ky = Math.sin(rad) * ringR;
     ctx.fillStyle = "#B45309";
@@ -418,7 +434,6 @@ export function drawQuilledCoil(
     ctx.fill();
     ctx.stroke();
 
-    // Small symmetry hint dot on opposite side if fold === 2
     if (meta.symmetryFold === 2) {
       ctx.fillStyle = "rgba(180, 83, 9, 0.45)";
       ctx.beginPath();
@@ -427,6 +442,60 @@ export function drawQuilledCoil(
     }
     ctx.restore();
   }
+
+  ctx.restore();
+}
+
+/**
+ * Draw a tangent paper strip feeding into the outer coil point while winding.
+ */
+export function drawTangentPaperStrip(
+  ctx: CanvasRenderingContext2D,
+  outerPt: Vec2,
+  tangentAngleRad: number,
+  stripLenPx: number,
+  colorId: string,
+  pxScale = 1,
+) {
+  const color = getPaperColor(colorId);
+  const endX = outerPt.x + Math.cos(tangentAngleRad) * stripLenPx;
+  const endY = outerPt.y + Math.sin(tangentAngleRad) * stripLenPx;
+  const lw = Math.max(1.8, 2.2 * pxScale);
+
+  ctx.save();
+  ctx.lineCap = "round";
+
+  // Cast shadow
+  ctx.strokeStyle = "rgba(38, 28, 18, 0.16)";
+  ctx.lineWidth = lw * 1.2;
+  ctx.beginPath();
+  ctx.moveTo(outerPt.x + 2.5 * pxScale, outerPt.y + 3.2 * pxScale);
+  ctx.lineTo(endX + 2.5 * pxScale, endY + 3.2 * pxScale);
+  ctx.stroke();
+
+  // Sidewall
+  ctx.strokeStyle = darkenHex(color.hex, 0.3);
+  ctx.lineWidth = lw * 1.05;
+  ctx.beginPath();
+  ctx.moveTo(outerPt.x + 1.0 * pxScale, outerPt.y + 1.2 * pxScale);
+  ctx.lineTo(endX + 1.0 * pxScale, endY + 1.2 * pxScale);
+  ctx.stroke();
+
+  // Top edge
+  ctx.strokeStyle = color.hex;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.moveTo(outerPt.x, outerPt.y);
+  ctx.lineTo(endX, endY);
+  ctx.stroke();
+
+  // Rim highlight
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+  ctx.lineWidth = lw * 0.42;
+  ctx.beginPath();
+  ctx.moveTo(outerPt.x - 0.4 * pxScale, outerPt.y - 0.5 * pxScale);
+  ctx.lineTo(endX - 0.4 * pxScale, endY - 0.5 * pxScale);
+  ctx.stroke();
 
   ctx.restore();
 }
