@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Volume2, VolumeX, Smartphone, X, LogIn, CloudCheck } from "lucide-react";
+import { Volume2, VolumeX, Smartphone, X, LogIn, CloudCheck, Target } from "lucide-react";
 import { SignOutButton } from "@/components/sign-out-button";
 import { TOLERANCE_PRESETS } from "@/lib/quill/colors";
 import type { ToleranceMode } from "@/lib/quill/types";
@@ -18,11 +18,13 @@ export function SettingsModal({
   const hapticsEnabled = useQuillStore((s) => s.hapticsEnabled);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const coilPadSide = useQuillStore((s) => s.coilPadSide);
+  const showPlacementScore = useQuillStore((s) => s.showPlacementScore);
   const user = useQuillStore((s) => s.user);
   const setSoundEnabled = useQuillStore((s) => s.setSoundEnabled);
   const setHapticsEnabled = useQuillStore((s) => s.setHapticsEnabled);
   const setToleranceMode = useQuillStore((s) => s.setToleranceMode);
   const setCoilPadSide = useQuillStore((s) => s.setCoilPadSide);
+  const setShowPlacementScore = useQuillStore((s) => s.setShowPlacementScore);
 
   if (!open) return null;
 
@@ -75,6 +77,46 @@ export function SettingsModal({
           >
             <Smartphone className="h-4 w-4" />
             Haptics {hapticsEnabled ? "On" : "Off"}
+          </button>
+        </div>
+
+        {/* Show Placement Score Toggle (off by default) */}
+        <div className="mt-3">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showPlacementScore}
+            onClick={() => setShowPlacementScore(!showPlacementScore)}
+            className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left transition active:scale-[0.99] ${
+              showPlacementScore
+                ? "bg-amber-100 ring-2 ring-amber-700"
+                : "bg-[#F3ECE0] hover:bg-amber-50"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Target
+                className={`h-4 w-4 shrink-0 ${
+                  showPlacementScore ? "text-amber-800" : "text-stone-500"
+                }`}
+              />
+              <div>
+                <span className="text-xs font-bold text-stone-900">Show Score on Placement</span>
+                <p className="text-[11px] text-stone-600">
+                  Show accuracy score &amp; size feedback when placing a coil
+                </p>
+              </div>
+            </div>
+            <span
+              className={`ml-2 flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                showPlacementScore ? "bg-amber-700" : "bg-stone-300"
+              }`}
+            >
+              <span
+                className={`h-4 w-4 rounded-full bg-white shadow-xs transition-transform ${
+                  showPlacementScore ? "translate-x-4" : "translate-x-0"
+                }`}
+              />
+            </span>
           </button>
         </div>
 

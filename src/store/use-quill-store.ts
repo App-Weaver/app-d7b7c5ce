@@ -182,6 +182,7 @@ interface QuillStoreState {
   hapticsEnabled: boolean;
   toleranceMode: ToleranceMode;
   coilPadSide: "left" | "right";
+  showPlacementScore: boolean;
 
   // Persistent Meta Loop
   progress: Record<string, CardProgressRecord>;
@@ -233,6 +234,7 @@ interface QuillStoreState {
   setHapticsEnabled: (v: boolean) => void;
   setToleranceMode: (mode: ToleranceMode) => void;
   setCoilPadSide: (side: "left" | "right") => void;
+  setShowPlacementScore: (v: boolean) => void;
   hydrateFromServer: (payload: {
     user: SignedInUser | null;
     progress?: Record<string, CardProgressRecord>;
@@ -277,6 +279,7 @@ export const useQuillStore = create<QuillStoreState>()(
       hapticsEnabled: true,
       toleranceMode: "standard",
       coilPadSide: "right",
+      showPlacementScore: false,
 
       progress: {},
       dailyCompletions: {},
@@ -518,11 +521,13 @@ export const useQuillStore = create<QuillStoreState>()(
             selectedCoilId: null,
             comboStreak: s.comboStreak + 1,
             mismatchPill: null,
-            placementToast: {
-              score: snapPose.accuracyScore,
-              feedback: snapPose.accuracyFeedback,
-              ts: Date.now(),
-            },
+            placementToast: s.showPlacementScore
+              ? {
+                  score: snapPose.accuracyScore,
+                  feedback: snapPose.accuracyFeedback,
+                  ts: Date.now(),
+                }
+              : null,
             hintSlotId: nextHint?.id ?? null,
             progress: { ...s.progress, [card.id]: updatedRecord },
           });
@@ -785,6 +790,11 @@ export const useQuillStore = create<QuillStoreState>()(
       setHapticsEnabled: (v) => set({ hapticsEnabled: v }),
       setToleranceMode: (mode) => set({ toleranceMode: mode }),
       setCoilPadSide: (side) => set({ coilPadSide: side }),
+      setShowPlacementScore: (v) =>
+        set((s) => ({
+          showPlacementScore: v,
+          placementToast: v ? s.placementToast : null,
+        })),
 
       hydrateFromServer: ({ user, progress, dailyCompletions, stats }) =>
         set((s) => {
@@ -827,6 +837,7 @@ export const useQuillStore = create<QuillStoreState>()(
         hapticsEnabled: s.hapticsEnabled,
         toleranceMode: s.toleranceMode,
         coilPadSide: s.coilPadSide,
+        showPlacementScore: s.showPlacementScore,
         progress: s.progress,
         dailyCompletions: s.dailyCompletions,
         stats: s.stats,

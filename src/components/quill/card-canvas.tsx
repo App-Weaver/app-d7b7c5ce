@@ -146,6 +146,7 @@ export function CardCanvas({
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const mismatchPill = useQuillStore((s) => s.mismatchPill);
   const placementToast = useQuillStore((s) => s.placementToast);
+  const showPlacementScore = useQuillStore((s) => s.showPlacementScore);
   const comboStreak = useQuillStore((s) => s.comboStreak);
 
   const getActiveCard = useQuillStore((s) => s.getActiveCard);
@@ -897,8 +898,8 @@ export function CardCanvas({
         </div>
       )}
 
-      {/* Placement Accuracy Score Toast */}
-      {placementToast && !mismatchPill && !inspectedCoil && (
+      {/* Placement Accuracy Score Toast (only when enabled in Settings) */}
+      {showPlacementScore && placementToast && !mismatchPill && !inspectedCoil && (
         <div
           role="status"
           className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#FBF7F0]/95 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap text-stone-800 shadow-lg ring-1 ring-amber-900/15 backdrop-blur-md"
