@@ -4,7 +4,11 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { CARD_BY_ID, CARD_LIBRARY } from "@/lib/quill/cards";
 import { CARDSTOCKS, STRIP_FINISHES } from "@/lib/quill/colors";
-import { getDailyChallengeCard, getTodayUtcDateString } from "@/lib/quill/daily";
+import {
+  getDailyChallengeCard,
+  getTodayLocalDateString,
+  previousDateString,
+} from "@/lib/quill/daily";
 import {
   computeCardScore,
   defaultTightnessForShape,
@@ -136,12 +140,6 @@ export function getClosestUpcomingUnlock(
   // Sort by highest completion ratio (closest to unlocking!)
   candidates.sort((a, b) => b.current / b.target - a.current / a.target);
   return candidates[0];
-}
-
-function previousUtcDate(dateStr: string): string {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d - 1));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
 }
 
 interface QuillStoreState {
@@ -347,7 +345,7 @@ export const useQuillStore = create<QuillStoreState>()(
       },
 
       loadDailyCard: (dateStr) => {
-        const targetDate = dateStr ?? getTodayUtcDateString();
+        const targetDate = dateStr ?? getTodayLocalDateString();
         const card = getDailyChallengeCard(targetDate);
         const existing = get().progress[card.id];
         const savedCoils =
@@ -577,9 +575,9 @@ export const useQuillStore = create<QuillStoreState>()(
         let lastDailyDate = s.stats.lastDailyDate;
         let totalDailiesCompleted = s.stats.totalDailiesCompleted;
 
-        const todayUtc = getTodayUtcDateString();
+        const todayLocal = getTodayLocalDateString();
         const isDaily = Boolean(s.activeDailyDate);
-        const isArchivePlay = isDaily && s.activeDailyDate !== todayUtc;
+        const isArchivePlay = isDaily && s.activeDailyDate !== todayLocal;
 
         if (isDaily && s.activeDailyDate) {
           const prevDaily = nextDailyCompletions[s.activeDailyDate];
@@ -599,11 +597,11 @@ export const useQuillStore = create<QuillStoreState>()(
             completedAt: prevDaily?.completedAt ?? nowIso,
           };
 
-          if (!isArchivePlay && lastDailyDate !== todayUtc) {
-            const yesterday = previousUtcDate(todayUtc);
+          if (!isArchivePlay && lastDailyDate !== todayLocal) {
+            const yesterday = previousDateString(todayLocal);
             currentStreak = lastDailyDate === yesterday ? currentStreak + 1 : 1;
             longestStreak = Math.max(longestStreak, currentStreak);
-            lastDailyDate = todayUtc;
+            lastDailyDate = todayLocal;
           }
         }
 

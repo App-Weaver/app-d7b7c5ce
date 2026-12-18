@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
+import { formatLocalDate } from "@/lib/quill/daily";
 import { exportCardToPngDataUrl } from "@/lib/quill/renderer";
 import { type AppView, useQuillStore } from "@/store/use-quill-store";
 import { CardCanvas } from "./card-canvas";
@@ -143,7 +144,9 @@ export function QuillCraftApp() {
             </h1>
             {activeView === "play" && card && (
               <p className="text-[10px] leading-tight font-semibold text-amber-800">
-                {activeDailyDate ? `Daily · ${activeDailyDate}` : `${lockedCount}/${totalSlots} coils placed`}
+                {activeDailyDate
+                  ? `Daily · ${formatLocalDate(activeDailyDate)}`
+                  : `${lockedCount}/${totalSlots} coils placed`}
               </p>
             )}
             {activeView === "freeform" && (

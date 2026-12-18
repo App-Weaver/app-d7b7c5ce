@@ -36,6 +36,29 @@ export function getTodayUtcDateString(now = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getTodayLocalDateString(now = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function previousDateString(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(y, m - 1, d - 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
+export function formatLocalDate(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d) return dateStr;
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export function getMsUntilNextUtcMidnight(now = new Date()): number {
   const next = Date.UTC(
     now.getUTCFullYear(),
@@ -47,6 +70,19 @@ export function getMsUntilNextUtcMidnight(now = new Date()): number {
     0,
   );
   return Math.max(0, next - now.getTime());
+}
+
+export function getMsUntilNextLocalMidnight(now = new Date()): number {
+  const next = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0,
+    0,
+  );
+  return Math.max(0, next.getTime() - now.getTime());
 }
 
 export function formatCountdown(ms: number): string {

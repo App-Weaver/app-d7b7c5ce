@@ -5,45 +5,47 @@ import { Calendar, Check, Flame, Play, Share2, Star, Trophy } from "lucide-react
 import {
   buildDailyShareText,
   formatCountdown,
+  formatLocalDate,
   getDailyChallengeCard,
   getMonthDates,
-  getMsUntilNextUtcMidnight,
-  getTodayUtcDateString,
+  getMsUntilNextLocalMidnight,
+  getTodayLocalDateString,
 } from "@/lib/quill/daily";
 import { useQuillStore } from "@/store/use-quill-store";
 import { CardThumbnail } from "./card-thumbnail";
 
 export function DailySheet() {
-  const todayUtc = getTodayUtcDateString();
-  const todayCard = getDailyChallengeCard(todayUtc);
+  const todayLocal = getTodayLocalDateString();
+  const todayCard = getDailyChallengeCard(todayLocal);
   const dailyCompletions = useQuillStore((s) => s.dailyCompletions);
   const stats = useQuillStore((s) => s.stats);
   const loadDailyCard = useQuillStore((s) => s.loadDailyCard);
 
-  const [countdown, setCountdown] = useState(() => formatCountdown(getMsUntilNextUtcMidnight()));
+  const [countdown, setCountdown] = useState(() =>
+    formatCountdown(getMsUntilNextLocalMidnight()),
+  );
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      setCountdown(formatCountdown(getMsUntilNextUtcMidnight()));
+      setCountdown(formatCountdown(getMsUntilNextLocalMidnight()));
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  const currentMonth = todayUtc.slice(0, 7);
+  const currentMonth = todayLocal.slice(0, 7);
   const { year, month, firstWeekday, days } = getMonthDates(currentMonth);
-  const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleString("en-US", {
+  const monthLabel = new Date(year, month - 1, 1).toLocaleString(undefined, {
     month: "long",
     year: "numeric",
-    timeZone: "UTC",
   });
 
-  const todayCompletion = dailyCompletions[todayUtc];
+  const todayCompletion = dailyCompletions[todayLocal];
 
   const handleShareToday = async () => {
     if (!todayCompletion) return;
     const text = buildDailyShareText({
-      dateStr: todayUtc,
+      dateStr: todayLocal,
       title: todayCard.title,
       accuracy: todayCompletion.accuracyScore,
       stars: todayCompletion.stars,
@@ -73,7 +75,7 @@ export function DailySheet() {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800">
             <Calendar className="h-3.5 w-3.5" />
-            <span>UTC {todayUtc}</span>
+            <span>{formatLocalDate(todayLocal)}</span>
           </div>
           <h2 className="mt-0.5 truncate text-base font-bold text-stone-900">
             {todayCard.title}
@@ -97,7 +99,7 @@ export function DailySheet() {
               </button>
               <button
                 type="button"
-                onClick={() => loadDailyCard(todayUtc)}
+                onClick={() => loadDailyCard(todayLocal)}
                 className="inline-flex h-8 items-center gap-1 rounded-xl bg-stone-200 px-3 text-xs font-semibold text-stone-700 active:scale-95"
               >
                 Replay
@@ -106,7 +108,7 @@ export function DailySheet() {
           ) : (
             <button
               type="button"
-              onClick={() => loadDailyCard(todayUtc)}
+              onClick={() => loadDailyCard(todayLocal)}
               className="mt-3 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-amber-700 text-sm font-bold text-white shadow-xs transition active:scale-95"
             >
               <Play className="h-4 w-4" /> Craft Today&apos;s Card
@@ -155,8 +157,8 @@ export function DailySheet() {
           ))}
           {days.map((dateStr) => {
             const dayNum = Number(dateStr.slice(8, 10));
-            const isFuture = dateStr > todayUtc;
-            const isToday = dateStr === todayUtc;
+            const isFuture = dateStr > todayLocal;
+            const isToday = dateStr === todayLocal;
             const comp = dailyCompletions[dateStr];
 
             return (

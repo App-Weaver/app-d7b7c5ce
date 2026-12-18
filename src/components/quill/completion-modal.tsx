@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { ArrowRight, Download, RotateCcw, Share2, Sparkles, Star } from "lucide-react";
 import { CARD_LIBRARY } from "@/lib/quill/cards";
-import { buildDailyShareText } from "@/lib/quill/daily";
+import { buildDailyShareText, getTodayLocalDateString } from "@/lib/quill/daily";
 import { exportCardToPngDataUrl } from "@/lib/quill/renderer";
 import { getClosestUpcomingUnlock, useQuillStore } from "@/store/use-quill-store";
 
@@ -51,7 +51,7 @@ export function CompletionModal() {
 
   const handleShare = async () => {
     const text = buildDailyShareText({
-      dateStr: modal.dailyDate ?? new Date().toISOString().slice(0, 10),
+      dateStr: modal.dailyDate ?? getTodayLocalDateString(),
       title: modal.cardTitle,
       accuracy: modal.accuracy,
       stars: modal.stars,
