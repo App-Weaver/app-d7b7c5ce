@@ -163,6 +163,7 @@ interface QuillStoreState {
   comboStreak: number;
   cardStartedAt: number;
   mismatchPill: { reason: MismatchReason; ts: number } | null;
+  placementToast: { score: number; feedback: string; ts: number } | null;
   completionModal: {
     open: boolean;
     cardId: string;
@@ -207,13 +208,24 @@ interface QuillStoreState {
   lockCoilToSlot: (
     coilId: string,
     slotId: string,
-    snapPose: { x: number; y: number; radius: number; angle: number; sizeAccuracy: number; angleAccuracy: number },
+    snapPose: {
+      x: number;
+      y: number;
+      radius: number;
+      angle: number;
+      sizeAccuracy: number;
+      angleAccuracy: number;
+      accuracyScore: number;
+      accuracyFeedback: string;
+    },
   ) => void;
   removeCoil: (coilId: string, countAsDiscard?: boolean) => void;
+  removeLockedCoil: (coilId: string) => void;
   nudgeSelectedAngle: (deltaDeg: number) => void;
   undo: () => void;
   clearFreeform: () => void;
   setMismatchPill: (reason: MismatchReason | null) => void;
+  setPlacementToast: (toast: { score: number; feedback: string } | null) => void;
   closeCompletionModal: () => void;
   setCardstock: (id: CardstockId) => void;
   setFinish: (id: StripFinishId) => void;
@@ -258,6 +270,7 @@ export const useQuillStore = create<QuillStoreState>()(
       comboStreak: 0,
       cardStartedAt: Date.now(),
       mismatchPill: null,
+      placementToast: null,
       completionModal: null,
 
       soundEnabled: true,
@@ -469,6 +482,8 @@ export const useQuillStore = create<QuillStoreState>()(
                 angle: snapPose.angle,
                 sizeAccuracy: snapPose.sizeAccuracy,
                 angleAccuracy: snapPose.angleAccuracy,
+                accuracyScore: snapPose.accuracyScore,
+                accuracyFeedback: snapPose.accuracyFeedback,
                 locked: true,
                 lockedAt: Date.now(),
               }
@@ -503,6 +518,11 @@ export const useQuillStore = create<QuillStoreState>()(
             selectedCoilId: null,
             comboStreak: s.comboStreak + 1,
             mismatchPill: null,
+            placementToast: {
+              score: snapPose.accuracyScore,
+              feedback: snapPose.accuracyFeedback,
+              ts: Date.now(),
+            },
             hintSlotId: nextHint?.id ?? null,
             progress: { ...s.progress, [card.id]: updatedRecord },
           });
@@ -672,6 +692,52 @@ export const useQuillStore = create<QuillStoreState>()(
             selectedCoilId: s.selectedCoilId === coilId ? null : s.selectedCoilId,
             discardedCount: countAsDiscard ? s.discardedCount + 1 : s.discardedCount,
           };
+        }),
+
+      removeLockedCoil: (coilId) => {
+        const s = get();
+        const card = s.getActiveCard();
+        if (!card) return;
+        const target = s.placedCoils.find((c) => c.id === coilId && c.locked);
+        if (!target) return;
+        const nextCoils = s.placedCoils.filter((c) => c.id !== coilId);
+        const nowIso = new Date().toISOString();
+        const prevRecord = s.progress[card.id];
+        const lockedCount = nextCoils.filter((c) => c.locked).length;
+        const updatedRecord: CardProgressRecord = {
+          cardId: card.id,
+          status:
+            prevRecord?.status === "completed" && lockedCount >= card.slots.length
+              ? "completed"
+              : "in_progress",
+          placedPieces: nextCoils,
+          bestAccuracy: prevRecord?.bestAccuracy ?? 0,
+          bestStars: prevRecord?.bestStars ?? 0,
+          bestTimeMs: prevRecord?.bestTimeMs ?? 0,
+          completedAt: prevRecord?.completedAt,
+          updatedAt: nowIso,
+          cardstock: s.activeCardstock,
+          finish: s.activeFinish,
+        };
+        set({
+          placedCoils: nextCoils,
+          hintSlotId: target.slotId ?? s.hintSlotId,
+          discardedCount: s.discardedCount + 1,
+          comboStreak: 0,
+          progress: { ...s.progress, [card.id]: updatedRecord },
+        });
+        if (s.user) {
+          void fetch(`/api/progress/${encodeURIComponent(card.id)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(updatedRecord),
+          }).catch(() => {});
+        }
+      },
+
+      setPlacementToast: (toast) =>
+        set({
+          placementToast: toast ? { ...toast, ts: Date.now() } : null,
         }),
 
       nudgeSelectedAngle: (deltaDeg) =>

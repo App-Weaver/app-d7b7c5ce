@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw, Trash2, X } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
-import { CARDSTOCK_BY_ID, getPaperColor } from "@/lib/quill/colors";
+import { CARDSTOCK_BY_ID, getPaperColor, SHAPE_BY_TYPE } from "@/lib/quill/colors";
 import {
   cardDistance,
   defaultTightnessForShape,
@@ -126,6 +126,9 @@ export function CardCanvas({
 
   const [canvasSize, setCanvasSize] = useState({ w: 360, h: 480 });
   const [view, setView] = useState({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1, tiltX: 0, tiltY: 0 });
+  const [isSnappingFlat, setIsSnappingFlat] = useState(false);
+  const [inspectedCoilId, setInspectedCoilId] = useState<string | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
   const viewRef = useRef(view);
   useEffect(() => {
     viewRef.current = view;
@@ -142,6 +145,7 @@ export function CardCanvas({
   const hintSlotId = useQuillStore((s) => s.hintSlotId);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const mismatchPill = useQuillStore((s) => s.mismatchPill);
+  const placementToast = useQuillStore((s) => s.placementToast);
   const comboStreak = useQuillStore((s) => s.comboStreak);
 
   const getActiveCard = useQuillStore((s) => s.getActiveCard);
@@ -149,12 +153,17 @@ export function CardCanvas({
   const selectCoil = useQuillStore((s) => s.selectCoil);
   const updateCoil = useQuillStore((s) => s.updateCoil);
   const removeCoil = useQuillStore((s) => s.removeCoil);
+  const removeLockedCoil = useQuillStore((s) => s.removeLockedCoil);
   const lockCoilToSlot = useQuillStore((s) => s.lockCoilToSlot);
   const setMismatchPill = useQuillStore((s) => s.setMismatchPill);
+  const setPlacementToast = useQuillStore((s) => s.setPlacementToast);
 
   const isFreeform = activeView === "freeform";
   const card = getActiveCard();
   const coils = isFreeform ? freeformCoils : placedCoils;
+  const inspectedCoil = !isFreeform
+    ? coils.find((c) => c.id === inspectedCoilId && c.locked) ?? null
+    : null;
 
   // Clear mismatch pill after 2.2s
   useEffect(() => {
@@ -162,6 +171,13 @@ export function CardCanvas({
     const t = window.setTimeout(() => setMismatchPill(null), 2200);
     return () => window.clearTimeout(t);
   }, [mismatchPill, setMismatchPill]);
+
+  // Clear placement accuracy toast after 2.8s
+  useEffect(() => {
+    if (!placementToast) return;
+    const t = window.setTimeout(() => setPlacementToast(null), 2800);
+    return () => window.clearTimeout(t);
+  }, [placementToast, setPlacementToast]);
 
   // Measure full-screen container so paper fills the viewport generously
   useEffect(() => {
@@ -340,6 +356,24 @@ export function CardCanvas({
             }
           }
 
+          // Subtle ring around an inspected placed coil
+          if (inspectedCoil) {
+            ctx.save();
+            ctx.strokeStyle = "rgba(180, 83, 9, 0.78)";
+            ctx.lineWidth = Math.max(2, 2.2 * dpr);
+            ctx.setLineDash([5 * dpr, 4 * dpr]);
+            ctx.beginPath();
+            ctx.arc(
+              inspectedCoil.x * wPx,
+              inspectedCoil.y * hPx,
+              Math.max(inspectedCoil.radius * wPx * 1.24, 18 * dpr),
+              0,
+              Math.PI * 2,
+            );
+            ctx.stroke();
+            ctx.restore();
+          }
+
           // Track shape changes on unpinned coils to trigger springy pinch morphing
           const reducedMotion =
             typeof window !== "undefined" &&
@@ -436,6 +470,7 @@ export function CardCanvas({
     activeFinish,
     coils,
     selectedCoilId,
+    inspectedCoil,
     hintSlotId,
     isFreeform,
     card,
@@ -472,6 +507,8 @@ export function CardCanvas({
           angle: evalRes.slot.angle,
           sizeAccuracy: evalRes.sizeAccuracy ?? 0.9,
           angleAccuracy: evalRes.angleAccuracy ?? 0.95,
+          accuracyScore: evalRes.accuracyScore ?? 92,
+          accuracyFeedback: evalRes.accuracyFeedback ?? "Perfect fit!",
         });
 
         const updatedState = useQuillStore.getState();
@@ -534,6 +571,11 @@ export function CardCanvas({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (snapTimerRef.current) {
+      window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = null;
+    }
+    setIsSnappingFlat(false);
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     // Two-finger pinch-to-zoom & 3D tilt (clamped to ±15°) on the paper
@@ -713,8 +755,18 @@ export function CardCanvas({
 
   const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
-    if (activePointersRef.current.size < 2) {
+    if (activePointersRef.current.size < 2 && pinchZoomRef.current) {
       pinchZoomRef.current = null;
+      // Snap 3D tilt smoothly back to flat when fingers lift
+      if (Math.abs(viewRef.current.tiltX) > 0.1 || Math.abs(viewRef.current.tiltY) > 0.1) {
+        setIsSnappingFlat(true);
+        setView((prev) => ({ ...prev, tiltX: 0, tiltY: 0 }));
+        if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+        snapTimerRef.current = window.setTimeout(() => {
+          setIsSnappingFlat(false);
+          snapTimerRef.current = null;
+        }, 320);
+      }
     }
 
     const drag = dragRef.current;
@@ -722,11 +774,30 @@ export function CardCanvas({
     dragRef.current = null;
 
     if (drag.mode === "pan") {
-      // Quick tap on paper -> deselect coil & highlight any tapped blueprint slot
+      // Quick tap on paper -> inspect a placed coil, or highlight an unfilled blueprint slot
       if (!drag.moved) {
         selectCoil(null);
         const pt = toNormalized(e.clientX, e.clientY);
         if (pt.inside && !isFreeform && card) {
+          // Check if user tapped a placed (locked) coil to inspect its accuracy or remove it
+          const locked = coils.filter((c) => c.locked).reverse();
+          let hitLocked: PlacedCoil | null = null;
+          let hitLockedDist = Infinity;
+          for (const c of locked) {
+            const d = cardDistance(pt.x, pt.y, c.x, c.y);
+            if (d <= Math.max(c.radius * 1.28, 0.055) && d < hitLockedDist) {
+              hitLockedDist = d;
+              hitLocked = c;
+            }
+          }
+          if (hitLocked) {
+            setInspectedCoilId((prev) => (prev === hitLocked.id ? null : hitLocked.id));
+            quillAudio.playPinchSnap();
+            return;
+          }
+
+          setInspectedCoilId(null);
+
           const lockedSet = new Set(coils.filter((c) => c.locked && c.slotId).map((c) => c.slotId));
           const unfilled = card.slots.filter((sl) => !lockedSet.has(sl.id));
           let best: BlueprintSlot | null = null;
@@ -742,6 +813,8 @@ export function CardCanvas({
             selectHintSlot(best.id);
             quillAudio.playPinchSnap();
           }
+        } else {
+          setInspectedCoilId(null);
         }
       }
       return;
@@ -793,11 +866,12 @@ export function CardCanvas({
       className="absolute inset-0 flex cursor-grab items-center justify-center overflow-hidden bg-[#EDE4D4] active:cursor-grabbing"
     >
       <div
-        className="relative rounded-2xl shadow-[0_16px_42px_rgba(62,40,22,0.22)] ring-1 ring-amber-950/15 will-change-transform"
+        className="relative rounded-2xl shadow-[0_16px_42px_rgba(62,40,22,0.22)] ring-1 ring-amber-950/15 will-change-transform motion-reduce:!transition-none"
         style={{
           width: canvasSize.w,
           height: canvasSize.h,
           transformStyle: "preserve-3d",
+          transition: isSnappingFlat ? "transform 300ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
           transform: `translate3d(${view.panX}px, ${view.panY}px, 0) scale(${view.zoom}) rotateX(${view.tiltX}deg) rotateY(${view.tiltY}deg)`,
         }}
       >
@@ -814,7 +888,7 @@ export function CardCanvas({
       </div>
 
       {/* Priority Mismatch Feedback Pill (fixed to top of viewport so always visible while zoomed/panned) */}
-      {mismatchPill && (
+      {mismatchPill && !inspectedCoil && (
         <div
           role="status"
           className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900/90 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-amber-100 shadow-lg backdrop-blur-sm"
@@ -822,6 +896,90 @@ export function CardCanvas({
           {MISMATCH_LABELS[mismatchPill.reason]}
         </div>
       )}
+
+      {/* Placement Accuracy Score Toast */}
+      {placementToast && !mismatchPill && !inspectedCoil && (
+        <div
+          role="status"
+          className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#FBF7F0]/95 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap text-stone-800 shadow-lg ring-1 ring-amber-900/15 backdrop-blur-md"
+        >
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold text-white ${
+              placementToast.score >= 92
+                ? "bg-emerald-600"
+                : placementToast.score >= 78
+                  ? "bg-amber-600"
+                  : "bg-orange-600"
+            }`}
+          >
+            {placementToast.score}%
+          </span>
+          <span>{placementToast.feedback}</span>
+        </div>
+      )}
+
+      {/* Inspected Placed Coil Popover (tap any placed coil to see accuracy & remove) */}
+      {inspectedCoil && (() => {
+        const score =
+          inspectedCoil.accuracyScore ??
+          Math.round(
+            (((inspectedCoil.sizeAccuracy ?? 0.9) + (inspectedCoil.angleAccuracy ?? 0.95)) / 2) *
+              100,
+          );
+        const feedback =
+          inspectedCoil.accuracyFeedback ?? (score >= 95 ? "Perfect fit!" : "Nice placement");
+        const colorSpec = getPaperColor(inspectedCoil.colorId);
+        const shapeSpec = SHAPE_BY_TYPE[inspectedCoil.shape];
+        return (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="animate-notice-in absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5 rounded-2xl bg-[#FBF7F0]/96 px-3 py-2 text-stone-800 shadow-xl ring-1 ring-amber-900/20 backdrop-blur-md"
+          >
+            <span
+              className="h-5 w-5 shrink-0 rounded-full ring-1 ring-black/15"
+              style={{ backgroundColor: colorSpec.hex }}
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-extrabold text-stone-900">{shapeSpec.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
+                    score >= 92
+                      ? "bg-emerald-600"
+                      : score >= 78
+                        ? "bg-amber-600"
+                        : "bg-orange-600"
+                  }`}
+                >
+                  {score}%
+                </span>
+              </div>
+              <p className="text-[11px] font-medium text-stone-600">{feedback}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                removeLockedCoil(inspectedCoil.id);
+                setInspectedCoilId(null);
+                quillAudio.playMismatchTap();
+              }}
+              className="ml-1 flex h-8 items-center gap-1 rounded-xl bg-rose-600 px-2.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-rose-700 active:scale-95"
+              aria-label="Remove placed coil"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Remove
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspectedCoilId(null)}
+              className="flex h-7 w-7 items-center justify-center rounded-full text-stone-500 transition hover:bg-stone-200/70"
+              aria-label="Close coil inspector"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Combo Streak Badge */}
       {comboStreak >= 2 && !isFreeform && (

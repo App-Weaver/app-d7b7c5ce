@@ -107,6 +107,8 @@ export interface PlacedCoil {
   locked: boolean;
   sizeAccuracy?: number; // 0..1
   angleAccuracy?: number; // 0..1
+  accuracyScore?: number; // 0..100 overall placement accuracy
+  accuracyFeedback?: string; // human-readable note (e.g. "Perfect fit!", "Slightly too big")
   lockedAt?: number; // timestamp for lock-in highlight flash
 }
 
@@ -144,6 +146,8 @@ export interface PlacementEvaluation {
   reason?: MismatchReason;
   sizeAccuracy?: number;
   angleAccuracy?: number;
+  accuracyScore?: number;
+  accuracyFeedback?: string;
 }
 
 export interface CardProgressRecord {

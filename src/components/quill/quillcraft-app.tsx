@@ -143,7 +143,7 @@ export function QuillCraftApp() {
             </h1>
             {activeView === "play" && card && (
               <p className="text-[10px] leading-tight font-semibold text-amber-800">
-                {activeDailyDate ? `Daily · ${activeDailyDate}` : `${lockedCount}/${totalSlots} coils locked`}
+                {activeDailyDate ? `Daily · ${activeDailyDate}` : `${lockedCount}/${totalSlots} coils placed`}
               </p>
             )}
             {activeView === "freeform" && (

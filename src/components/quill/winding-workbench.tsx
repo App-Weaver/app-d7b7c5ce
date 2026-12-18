@@ -528,6 +528,8 @@ export function WindingWorkbench({
           angle: evalRes.slot.angle,
           sizeAccuracy: evalRes.sizeAccuracy ?? 0.9,
           angleAccuracy: evalRes.angleAccuracy ?? 0.95,
+          accuracyScore: evalRes.accuracyScore ?? 92,
+          accuracyFeedback: evalRes.accuracyFeedback ?? "Perfect fit!",
         });
         if (useQuillStore.getState().completionModal?.open) {
           quillAudio.playCompletionArpeggio();

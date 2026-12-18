@@ -324,11 +324,11 @@ export function drawQuilledCoil(
     ctx.restore();
   }
 
-  // PASS 2: Full-Spiral Cast Shadow in World Space (light passes between loose wraps!)
-  const shDx = (opts.lifted ? 9.0 : 3.2) * pxScale;
-  const shDy = (opts.lifted ? 12.0 : 4.2) * pxScale;
-  const shAlpha = opts.lifted ? 0.12 : 0.18;
-  const shBlur = (opts.lifted ? 14 : 4) * pxScale;
+  // PASS 2: Full-Spiral Cast Shadow in World Space (2× taller vertical paper strips)
+  const shDx = (opts.lifted ? 12.5 : 6.4) * pxScale;
+  const shDy = (opts.lifted ? 16.5 : 8.4) * pxScale;
+  const shAlpha = opts.lifted ? 0.13 : 0.2;
+  const shBlur = (opts.lifted ? 16 : 6.5) * pxScale;
 
   ctx.save();
   ctx.strokeStyle = `rgba(38, 28, 18, ${shAlpha})`;
@@ -342,14 +342,18 @@ export function drawQuilledCoil(
   }
   ctx.restore();
 
-  // PASS 3: Paper Sidewall — 2 world-space micro-steps at (+1.5, +1.9)px and (+0.8, +1.0)px darkened ~30%
-  const sidewallColor = darkenHex(color.hex, 0.3);
+  // PASS 3: Tall Paper Sidewall — 4 world-space micro-steps (2× vertical height) shaded deeper at base
+  const sidewallDeep = darkenHex(color.hex, 0.36);
+  const sidewallMid = darkenHex(color.hex, 0.28);
   ctx.save();
-  ctx.strokeStyle = sidewallColor;
-  for (const [sdx, sdy] of [
-    [1.5 * pxScale, 1.9 * pxScale],
-    [0.8 * pxScale, 1.0 * pxScale],
-  ] as const) {
+  const sidewallSteps = [
+    [3.0 * pxScale, 3.8 * pxScale, sidewallDeep],
+    [2.25 * pxScale, 2.85 * pxScale, sidewallDeep],
+    [1.5 * pxScale, 1.9 * pxScale, sidewallMid],
+    [0.75 * pxScale, 0.95 * pxScale, sidewallMid],
+  ] as const;
+  for (const [sdx, sdy, stepColor] of sidewallSteps) {
+    ctx.strokeStyle = stepColor;
     ctx.lineWidth = lineWidth * 1.08;
     strokeWorldPolyline(ctx, worldSpiral, sdx, sdy, false);
     if (worldRim) {

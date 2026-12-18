@@ -132,14 +132,45 @@ export function evaluatePlacement(
     const angleOk = angleDiff <= tol.angleDeg;
 
     if (colorOk && shapeOk && sizeOk && angleOk) {
+      const signedRadiusRatio = (coil.radius - slot.radius) / slot.radius;
       const sizeAccuracy = Math.max(0, 1 - radiusDelta / tol.radiusRatio);
       const angleAccuracy =
         meta.symmetryFold === 0 ? 1 : Math.max(0, 1 - angleDiff / tol.angleDeg);
+      const posAccuracy = Math.max(0, 1 - dist / POS_TOLERANCE);
+      const accuracyScore = Math.max(
+        50,
+        Math.min(100, Math.round((sizeAccuracy * 0.45 + angleAccuracy * 0.35 + posAccuracy * 0.2) * 100)),
+      );
+
+      const notes: string[] = [];
+      if (signedRadiusRatio > 0.14) {
+        notes.push("Too big");
+      } else if (signedRadiusRatio > 0.05) {
+        notes.push("Slightly too big");
+      } else if (signedRadiusRatio < -0.14) {
+        notes.push("Too small");
+      } else if (signedRadiusRatio < -0.05) {
+        notes.push("Slightly too small");
+      }
+      if (meta.symmetryFold > 0 && angleDiff > 6) {
+        notes.push("Slightly rotated");
+      }
+      if (dist > POS_TOLERANCE * 0.42) {
+        notes.push("Slightly off-center");
+      }
+
+      const accuracyFeedback =
+        accuracyScore >= 96 || notes.length === 0
+          ? "Perfect fit!"
+          : notes.slice(0, 2).join(" · ");
+
       return {
         locked: true,
         slot,
         sizeAccuracy,
         angleAccuracy,
+        accuracyScore,
+        accuracyFeedback,
       };
     }
   }
