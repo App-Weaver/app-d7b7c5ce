@@ -809,9 +809,17 @@ export const useQuillStore = create<QuillStoreState>()(
             totalDailiesCompleted,
           );
 
+          const activeRecord = mergedProgress[s.activeCardId];
+          const serverPieces = activeRecord?.placedPieces ?? [];
+          const nextPlacedCoils =
+            s.placedCoils.length === 0 && serverPieces.length > 0
+              ? serverPieces
+              : s.placedCoils;
+
           return {
             user,
             cloudSynced: true,
+            placedCoils: nextPlacedCoils,
             progress: mergedProgress,
             dailyCompletions: mergedDailies,
             stats: {
@@ -830,8 +838,10 @@ export const useQuillStore = create<QuillStoreState>()(
       name: "quillcraft-store-v1",
       partialize: (s) => ({
         activeCardId: s.activeCardId,
+        activeDailyDate: s.activeDailyDate,
         activeCardstock: s.activeCardstock,
         activeFinish: s.activeFinish,
+        placedCoils: s.placedCoils,
         freeformCoils: s.freeformCoils,
         soundEnabled: s.soundEnabled,
         hapticsEnabled: s.hapticsEnabled,
@@ -842,6 +852,25 @@ export const useQuillStore = create<QuillStoreState>()(
         dailyCompletions: s.dailyCompletions,
         stats: s.stats,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<QuillStoreState> | undefined) ?? {};
+        const merged: QuillStoreState = { ...currentState, ...persisted };
+        const savedPieces = merged.progress[merged.activeCardId]?.placedPieces;
+        if (merged.placedCoils.length === 0 && savedPieces && savedPieces.length > 0) {
+          merged.placedCoils = savedPieces;
+        }
+        const activeCard = merged.activeDailyDate
+          ? getDailyChallengeCard(merged.activeDailyDate)
+          : CARD_BY_ID[merged.activeCardId] ?? DEFAULT_CARD;
+        if (activeCard) {
+          const filledSet = new Set(
+            merged.placedCoils.filter((c) => c.locked && c.slotId).map((c) => c.slotId),
+          );
+          const nextUnfilled = activeCard.slots.find((sl) => !filledSet.has(sl.id)) ?? null;
+          merged.hintSlotId = nextUnfilled?.id ?? null;
+        }
+        return merged;
+      },
     },
   ),
 );
