@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Download, RotateCcw, Share2, Sparkles, Star } from "lucide-react";
+import { ArrowRight, CheckCircle2, Download, RotateCcw, Share2, Sparkles } from "lucide-react";
 import { CARD_LIBRARY } from "@/lib/quill/cards";
 import { buildDailyShareText, getTodayLocalDateString } from "@/lib/quill/daily";
 import { exportCardToPngDataUrl } from "@/lib/quill/renderer";
@@ -53,10 +53,8 @@ export function CompletionModal() {
     const text = buildDailyShareText({
       dateStr: modal.dailyDate ?? getTodayLocalDateString(),
       title: modal.cardTitle,
-      accuracy: modal.accuracy,
-      stars: modal.stars,
       durationMs: modal.durationMs,
-      slotAccuracies: modal.slotAccuracies,
+      coilCount: modal.coilCount,
     });
     try {
       await navigator.clipboard.writeText(text);
@@ -79,25 +77,18 @@ export function CompletionModal() {
         onClick={(e) => e.stopPropagation()}
         className="animate-notice-in w-full max-w-sm rounded-3xl bg-[#FBF7F0] p-5 shadow-2xl ring-1 ring-amber-900/15"
       >
-        {/* Stars */}
-        <div className="flex justify-center gap-2">
-          {[1, 2, 3].map((n) => (
-            <Star
-              key={n}
-              className={`h-8 w-8 transition-transform ${
-                n <= modal.stars
-                  ? "scale-105 fill-amber-500 text-amber-500 drop-shadow-xs"
-                  : "text-stone-300"
-              }`}
-            />
-          ))}
+        {/* Crafted Emblem */}
+        <div className="flex justify-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 shadow-xs ring-1 ring-emerald-200">
+            <CheckCircle2 className="h-7 w-7" />
+          </div>
         </div>
 
-        <h2 className="mt-2 text-center text-lg font-extrabold text-stone-900">
+        <h2 className="mt-2.5 text-center text-lg font-extrabold text-stone-900">
           {modal.cardTitle}
         </h2>
         <p className="text-center text-xs font-medium text-stone-500">
-          Card Crafted · {modal.accuracy}% Precision · {timeStr}
+          Card Crafted · {modal.coilCount} Coils · {timeStr}
         </p>
 
         {/* Unfinished Momentum: Single Closest Upcoming Unlock OR Newly Unlocked Reward */}
@@ -141,7 +132,7 @@ export function CompletionModal() {
             onClick={() => void handleShare()}
             className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-100 text-xs font-bold text-amber-900 transition active:scale-95"
           >
-            <Share2 className="h-4 w-4" /> {copied ? "Copied!" : "Share Grid"}
+            <Share2 className="h-4 w-4" /> {copied ? "Copied!" : "Share"}
           </button>
         </div>
 

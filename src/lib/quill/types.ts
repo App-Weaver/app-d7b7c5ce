@@ -105,11 +105,7 @@ export interface PlacedCoil {
   turns?: number; // 2.5..6.5 spiral turns from hold-to-roll
   tightness?: number; // 0.15 (loose) .. 0.95 (tight)
   locked: boolean;
-  sizeAccuracy?: number; // 0..1
-  angleAccuracy?: number; // 0..1
-  accuracyScore?: number; // 0..100 overall placement accuracy
-  accuracyFeedback?: string; // human-readable note (e.g. "Perfect fit!", "Slightly too big")
-  lockedAt?: number; // timestamp for lock-in highlight flash
+  lockedAt?: number; // timestamp when placed on slot
 }
 
 export interface CardDefinition {
@@ -144,18 +140,12 @@ export interface PlacementEvaluation {
   locked: boolean;
   slot?: BlueprintSlot;
   reason?: MismatchReason;
-  sizeAccuracy?: number;
-  angleAccuracy?: number;
-  accuracyScore?: number;
-  accuracyFeedback?: string;
 }
 
 export interface CardProgressRecord {
   cardId: string;
   status: "in_progress" | "completed";
   placedPieces: PlacedCoil[];
-  bestAccuracy: number;
-  bestStars: number;
   bestTimeMs: number;
   completedAt?: string;
   updatedAt: string;
@@ -165,8 +155,6 @@ export interface CardProgressRecord {
 
 export interface DailyCompletionRecord {
   challengeDate: string; // YYYY-MM-DD
-  accuracyScore: number;
-  stars: number;
   durationMs: number;
   discardedCount: number;
   isArchivePlay: boolean;
@@ -187,4 +175,23 @@ export const COIL_R_MIN = 0.022;
 export const COIL_R_MAX = 0.085;
 export const ROLL_DURATION_MS = 2200;
 export const POS_TOLERANCE = 0.035;
+
+export interface CoilSizePreset {
+  id: "xs" | "s" | "m" | "l";
+  label: string;
+  name: string;
+  radius: number;
+}
+
+export const COIL_SIZE_PRESETS: CoilSizePreset[] = [
+  { id: "xs", label: "XS", name: "Extra Small", radius: 0.028 },
+  { id: "s", label: "S", name: "Small", radius: 0.042 },
+  { id: "m", label: "M", name: "Medium", radius: 0.058 },
+  { id: "l", label: "L", name: "Large", radius: 0.076 },
+];
+
+export function formatCoilSizeMm(radius: number): string {
+  const mm = Math.max(3.5, Math.min(13.6, radius * 160));
+  return `${mm.toFixed(1)} mm`;
+}
 export const CARD_ASPECT = 3 / 4; // width / height = 0.75

@@ -132,37 +132,22 @@ export function getDailyChallengeCard(dateStr: string): CardDefinition {
 }
 
 /**
- * Build a spoiler-free emoji precision share summary for the Daily Challenge.
+ * Build a spoiler-free craft share summary for a completed card.
  */
 export function buildDailyShareText(opts: {
   dateStr: string;
   title: string;
-  accuracy: number;
-  stars: number;
   durationMs: number;
-  slotAccuracies: number[];
+  coilCount: number;
 }): string {
-  const starStr = "★".repeat(opts.stars) + "☆".repeat(3 - opts.stars);
   const secs = Math.max(1, Math.round(opts.durationMs / 1000));
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   const timeStr = `${mins}:${String(rem).padStart(2, "0")}`;
 
-  // Group coil accuracies into rows of 5 spoiler-free craft tiles
-  const tiles = opts.slotAccuracies.map((acc) => {
-    if (acc >= 0.85) return "🟨";
-    if (acc >= 0.65) return "🟧";
-    return "⬜";
-  });
-  const rows: string[] = [];
-  for (let i = 0; i < tiles.length; i += 5) {
-    rows.push(tiles.slice(i, i + 5).join(""));
-  }
-
   return [
-    `QuillCraft Daily · ${opts.dateStr}`,
-    `${starStr} ${opts.accuracy}% · ${timeStr}`,
-    rows.join("\n"),
+    `QuillCraft · ${opts.title}`,
+    `${formatLocalDate(opts.dateStr)} · ${opts.coilCount} coils crafted in ${timeStr}`,
   ].join("\n");
 }
 

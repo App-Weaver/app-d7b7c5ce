@@ -227,8 +227,8 @@ export function GallerySheet() {
                   <h3 className="mt-2 w-full truncate text-center text-xs font-bold text-stone-900">
                     {card.title}
                   </h3>
-                  <span className="text-[10px] font-medium text-amber-700">
-                    {"★".repeat(rec.bestStars)} · {rec.bestAccuracy}%
+                  <span className="text-[10px] font-medium text-emerald-700">
+                    {card.slots.length} coils crafted
                   </span>
                   <div className="mt-2 flex w-full gap-1.5">
                     <button

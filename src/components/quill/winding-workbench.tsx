@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { RotateCcw, RotateCw, Trash2, Sparkles } from "lucide-react";
+import { Minus, Plus, RotateCcw, RotateCw, Trash2, Sparkles } from "lucide-react";
 import { quillAudio } from "@/lib/quill/audio";
 import { getPaperColor, PAPER_COLORS, SHAPE_LIST } from "@/lib/quill/colors";
 import {
@@ -11,6 +11,7 @@ import {
   evaluatePlacement,
   generateCoilPolylines,
   interpolateCoilPolylines,
+  radiusToTurns,
   rollDurationToCurve,
   snapToNeighborFreeform,
   TURNS_MIN,
@@ -19,6 +20,8 @@ import { drawQuilledCoil, drawTangentPaperStrip } from "@/lib/quill/renderer";
 import {
   COIL_R_MAX,
   COIL_R_MIN,
+  COIL_SIZE_PRESETS,
+  formatCoilSizeMm,
   ROLL_DURATION_MS,
   type PlacedCoil,
   type ShapeType,
@@ -58,7 +61,6 @@ export function WindingWorkbench({
   const freeformCoils = useQuillStore((s) => s.freeformCoils);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const coilPadSide = useQuillStore((s) => s.coilPadSide);
-  const comboStreak = useQuillStore((s) => s.comboStreak);
 
   const getActiveCard = useQuillStore((s) => s.getActiveCard);
   const setActiveColor = useQuillStore((s) => s.setActiveColor);
@@ -66,6 +68,7 @@ export function WindingWorkbench({
   const setWorkbenchRadius = useQuillStore((s) => s.setWorkbenchRadius);
   const clearWorkbench = useQuillStore((s) => s.clearWorkbench);
   const placeNewCoil = useQuillStore((s) => s.placeNewCoil);
+  const updateCoil = useQuillStore((s) => s.updateCoil);
   const lockCoilToSlot = useQuillStore((s) => s.lockCoilToSlot);
   const setMismatchPill = useQuillStore((s) => s.setMismatchPill);
   const nudgeSelectedAngle = useQuillStore((s) => s.nudgeSelectedAngle);
@@ -526,15 +529,11 @@ export function WindingWorkbench({
           y: evalRes.slot.y,
           radius: evalRes.slot.radius,
           angle: evalRes.slot.angle,
-          sizeAccuracy: evalRes.sizeAccuracy ?? 0.9,
-          angleAccuracy: evalRes.angleAccuracy ?? 0.95,
-          accuracyScore: evalRes.accuracyScore ?? 92,
-          accuracyFeedback: evalRes.accuracyFeedback ?? "Perfect fit!",
         });
         if (useQuillStore.getState().completionModal?.open) {
           quillAudio.playCompletionArpeggio();
         } else {
-          quillAudio.playLockChime(comboStreak + 1);
+          quillAudio.playLockChime(1);
         }
       } else if (evalRes.reason) {
         setMismatchPill(evalRes.reason);
@@ -693,12 +692,41 @@ export function WindingWorkbench({
   const selectedUnpinned = (isFreeform ? freeformCoils : placedCoils).find(
     (c) => c.id === selectedCoilId && !c.locked,
   );
+  const activeRadius = selectedUnpinned ? selectedUnpinned.radius : workbench.radius;
   const isWinding = phaseUi === "winding";
   const isReadyOrSettling = phaseUi === "ready" || phaseUi === "settling" || workbench.ready;
   const showHoldPrompt = !isWinding && !isReadyOrSettling && !dragGhost;
   const ringProgress = isWinding || isReadyOrSettling ? Math.max(0.05, rollPctUi / 100) : 0;
   const ringRadius = 48;
   const ringCircumference = 2 * Math.PI * ringRadius;
+
+  const applyQuillRadius = (nextRadius: number, playTick = false) => {
+    const clamped = Math.max(COIL_R_MIN, Math.min(COIL_R_MAX, nextRadius));
+    const nextTurns = radiusToTurns(clamped);
+    if (selectedUnpinned) {
+      updateCoil(selectedUnpinned.id, {
+        radius: clamped,
+        turns: nextTurns,
+      });
+    } else {
+      const targetTight = defaultTightnessForShape(workbench.shape);
+      const sim = simRef.current;
+      sim.phase = "ready";
+      sim.targetRadius = clamped;
+      sim.turns = nextTurns;
+      sim.scaleFactor = 1;
+      sim.tightness = targetTight;
+      sim.targetTightness = targetTight;
+      setPhaseUi("ready");
+      setRollPctUi(
+        Math.round(((clamped - COIL_R_MIN) / (COIL_R_MAX - COIL_R_MIN)) * 100),
+      );
+      setWorkbenchRadius(clamped, true, nextTurns, targetTight);
+    }
+    if (playTick) {
+      quillAudio.playPinchSnap();
+    }
+  };
 
   return (
     <div className="pointer-events-auto absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 border-t border-amber-900/10 bg-[#FBF7F0]/35 px-2.5 py-2 shadow-[0_-6px_24px_rgba(62,40,22,0.08)] backdrop-blur-sm">
@@ -957,6 +985,68 @@ export function WindingWorkbench({
             })}
           </div>
         </div>
+      </div>
+
+      {/* Quill Size Controls: Presets (XS / S / M / L) + Precision Slider & Steppers */}
+      <div className="flex items-center gap-1.5 rounded-xl bg-white/65 px-2 py-1 ring-1 ring-amber-900/10 backdrop-blur-xs">
+        <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Quill size presets">
+          {COIL_SIZE_PRESETS.map((preset) => {
+            const isActive =
+              (Boolean(selectedUnpinned) || workbench.ready) &&
+              Math.abs(activeRadius - preset.radius) <= 0.0045;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyQuillRadius(preset.radius, true)}
+                title={`${preset.name} (${formatCoilSizeMm(preset.radius)})`}
+                className={`flex h-6 min-w-[26px] items-center justify-center rounded-md px-1.5 text-[10px] font-bold transition-all active:scale-95 ${
+                  isActive
+                    ? "bg-teal-700 text-white shadow-2xs"
+                    : "bg-[#F3ECE0]/90 text-stone-700 hover:bg-amber-100"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => applyQuillRadius(activeRadius - 0.003, true)}
+          aria-label="Decrease quill size"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#F3ECE0]/90 text-stone-700 transition hover:bg-amber-100 active:scale-90"
+        >
+          <Minus className="h-3 w-3" />
+        </button>
+
+        <input
+          type="range"
+          min={COIL_R_MIN}
+          max={COIL_R_MAX}
+          step={0.001}
+          value={activeRadius}
+          onChange={(e) => applyQuillRadius(parseFloat(e.target.value), false)}
+          aria-label={selectedUnpinned ? "Selected coil size" : "Workbench coil size"}
+          className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-amber-900/15 accent-teal-700"
+        />
+
+        <button
+          type="button"
+          onClick={() => applyQuillRadius(activeRadius + 0.003, true)}
+          aria-label="Increase quill size"
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#F3ECE0]/90 text-stone-700 transition hover:bg-amber-100 active:scale-90"
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+
+        <span
+          className="w-[46px] shrink-0 text-right font-mono text-[10px] font-bold text-stone-700 tabular-nums"
+          title={selectedUnpinned ? "Selected piece size" : "Quill size"}
+        >
+          {formatCoilSizeMm(activeRadius)}
+        </span>
       </div>
 
       {/* Floating Drag Ghost Preview rendered via Portal directly on document.body so backdrop-blur never offsets fixed positioning */}

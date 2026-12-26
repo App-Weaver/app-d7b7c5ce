@@ -37,12 +37,12 @@ export async function GET() {
 
   const [progressRows, dailyRows, statRows] = await Promise.all([
     sql`
-      SELECT card_id, status, placed_pieces_json, best_accuracy, best_stars, best_time_ms, cardstock, finish, completed_at, updated_at
+      SELECT card_id, status, placed_pieces_json, best_time_ms, cardstock, finish, completed_at, updated_at
       FROM quill_card_progress
       WHERE user_id = ${session.user.id}
     `,
     sql`
-      SELECT challenge_date, accuracy_score, stars, duration_ms, discarded_count, is_archive_play, completed_at
+      SELECT challenge_date, duration_ms, discarded_count, is_archive_play, completed_at
       FROM quill_daily_completions
       WHERE user_id = ${session.user.id}
     `,
@@ -60,8 +60,6 @@ export async function GET() {
       cardId: String(r.card_id),
       status: String(r.status),
       placedPieces: Array.isArray(r.placed_pieces_json) ? r.placed_pieces_json : [],
-      bestAccuracy: Number(r.best_accuracy),
-      bestStars: Number(r.best_stars),
       bestTimeMs: Number(r.best_time_ms),
       cardstock: String(r.cardstock || "cream_cotton"),
       finish: String(r.finish || "matte"),
@@ -74,8 +72,6 @@ export async function GET() {
   for (const d of dailyRows) {
     dailyCompletions[String(d.challenge_date)] = {
       challengeDate: String(d.challenge_date),
-      accuracyScore: Number(d.accuracy_score),
-      stars: Number(d.stars),
       durationMs: Number(d.duration_ms),
       discardedCount: Number(d.discarded_count),
       isArchivePlay: Boolean(d.is_archive_play),

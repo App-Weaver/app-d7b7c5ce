@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, Play, RotateCcw, Star } from "lucide-react";
+import { CheckCircle2, Play, RotateCcw } from "lucide-react";
 import { getCardsByPack } from "@/lib/quill/cards";
 import { CARD_PACKS } from "@/lib/quill/colors";
 import type { PackId } from "@/lib/quill/types";
@@ -107,19 +107,12 @@ export function LibrarySheet() {
                 </span>
               </div>
 
-              {/* Stars or progress */}
-              <div className="mt-1.5 flex h-4 items-center gap-0.5">
+              {/* Status or progress */}
+              <div className="mt-1.5 flex h-4 items-center gap-1">
                 {isCompleted ? (
-                  [1, 2, 3].map((n) => (
-                    <Star
-                      key={n}
-                      className={`h-3.5 w-3.5 ${
-                        n <= (rec?.bestStars ?? 0)
-                          ? "fill-amber-500 text-amber-500"
-                          : "text-stone-300"
-                      }`}
-                    />
-                  ))
+                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                    <CheckCircle2 className="h-3 w-3" /> Crafted
+                  </span>
                 ) : isInProgress ? (
                   <span className="text-[10px] font-semibold text-amber-700">
                     {lockedCount}/{card.slots.length} placed

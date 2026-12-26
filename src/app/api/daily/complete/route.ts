@@ -23,8 +23,6 @@ export async function POST(request: NextRequest) {
 
   const body = (await request.json().catch(() => null)) as {
     challengeDate?: string;
-    accuracyScore?: number;
-    stars?: number;
     durationMs?: number;
     discardedCount?: number;
     isArchivePlay?: boolean;
@@ -36,8 +34,6 @@ export async function POST(request: NextRequest) {
 
   const today = getTodayUtcDateString();
   const challengeDate = body.challengeDate;
-  const accuracyScore = Math.max(0, Math.min(100, Math.round(Number(body.accuracyScore) || 0)));
-  const stars = Math.max(1, Math.min(3, Math.round(Number(body.stars) || 1)));
   const durationMs = Math.max(0, Math.round(Number(body.durationMs) || 0));
   const discardedCount = Math.max(0, Math.round(Number(body.discardedCount) || 0));
   const isArchivePlay = Boolean(body.isArchivePlay) || challengeDate !== today;
@@ -55,14 +51,12 @@ export async function POST(request: NextRequest) {
 
   await sql`
     INSERT INTO quill_daily_completions (
-      id, user_id, challenge_date, accuracy_score, stars, duration_ms, discarded_count, is_archive_play
+      id, user_id, challenge_date, duration_ms, discarded_count, is_archive_play
     )
     VALUES (
-      ${rowId}, ${session.user.id}, ${challengeDate}, ${accuracyScore}, ${stars}, ${durationMs}, ${discardedCount}, ${isArchivePlay}
+      ${rowId}, ${session.user.id}, ${challengeDate}, ${durationMs}, ${discardedCount}, ${isArchivePlay}
     )
     ON CONFLICT (user_id, challenge_date) DO UPDATE SET
-      accuracy_score = GREATEST(quill_daily_completions.accuracy_score, EXCLUDED.accuracy_score),
-      stars = GREATEST(quill_daily_completions.stars, EXCLUDED.stars),
       duration_ms = CASE
         WHEN quill_daily_completions.duration_ms = 0 THEN EXCLUDED.duration_ms
         ELSE LEAST(quill_daily_completions.duration_ms, EXCLUDED.duration_ms)

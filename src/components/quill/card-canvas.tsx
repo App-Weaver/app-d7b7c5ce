@@ -23,7 +23,15 @@ import {
   spawnBurstParticles,
   type Particle,
 } from "@/lib/quill/renderer";
-import { CARD_ASPECT, type BlueprintSlot, type MismatchReason, type PlacedCoil } from "@/lib/quill/types";
+import {
+  CARD_ASPECT,
+  COIL_R_MAX,
+  COIL_R_MIN,
+  formatCoilSizeMm,
+  type BlueprintSlot,
+  type MismatchReason,
+  type PlacedCoil,
+} from "@/lib/quill/types";
 import { useQuillStore } from "@/store/use-quill-store";
 
 const MISMATCH_LABELS: Record<MismatchReason, string> = {
@@ -35,7 +43,7 @@ const MISMATCH_LABELS: Record<MismatchReason, string> = {
 };
 
 interface DragState {
-  mode: "move" | "rotate" | "pan";
+  mode: "move" | "rotate" | "resize" | "pan";
   coilId?: string;
   pointerId: number;
   isTouch: boolean;
@@ -44,7 +52,9 @@ interface DragState {
   origCoilX: number;
   origCoilY: number;
   origAngle: number;
+  origRadius: number;
   startPointerAngle: number;
+  startHandleDist: number;
   origPanX: number;
   origPanY: number;
   moved: boolean;
@@ -128,6 +138,7 @@ export function CardCanvas({
   const [view, setView] = useState({ panX: 0, panY: DEFAULT_PAN_Y, zoom: 1, tiltX: 0, tiltY: 0 });
   const [isSnappingFlat, setIsSnappingFlat] = useState(false);
   const [inspectedCoilId, setInspectedCoilId] = useState<string | null>(null);
+  const [liveResizeRadius, setLiveResizeRadius] = useState<number | null>(null);
   const snapTimerRef = useRef<number | null>(null);
   const viewRef = useRef(view);
   useEffect(() => {
@@ -145,9 +156,6 @@ export function CardCanvas({
   const hintSlotId = useQuillStore((s) => s.hintSlotId);
   const toleranceMode = useQuillStore((s) => s.toleranceMode);
   const mismatchPill = useQuillStore((s) => s.mismatchPill);
-  const placementToast = useQuillStore((s) => s.placementToast);
-  const showPlacementScore = useQuillStore((s) => s.showPlacementScore);
-  const comboStreak = useQuillStore((s) => s.comboStreak);
 
   const getActiveCard = useQuillStore((s) => s.getActiveCard);
   const selectHintSlot = useQuillStore((s) => s.selectHintSlot);
@@ -157,7 +165,6 @@ export function CardCanvas({
   const removeLockedCoil = useQuillStore((s) => s.removeLockedCoil);
   const lockCoilToSlot = useQuillStore((s) => s.lockCoilToSlot);
   const setMismatchPill = useQuillStore((s) => s.setMismatchPill);
-  const setPlacementToast = useQuillStore((s) => s.setPlacementToast);
 
   const isFreeform = activeView === "freeform";
   const card = getActiveCard();
@@ -172,13 +179,6 @@ export function CardCanvas({
     const t = window.setTimeout(() => setMismatchPill(null), 2200);
     return () => window.clearTimeout(t);
   }, [mismatchPill, setMismatchPill]);
-
-  // Clear placement accuracy toast after 2.8s
-  useEffect(() => {
-    if (!placementToast) return;
-    const t = window.setTimeout(() => setPlacementToast(null), 2800);
-    return () => window.clearTimeout(t);
-  }, [placementToast, setPlacementToast]);
 
   // Measure full-screen container so paper fills the viewport generously
   useEffect(() => {
@@ -500,23 +500,18 @@ export function CardCanvas({
         hitStopUntilRef.current = performance.now() + 36;
         shakeRef.current.mag = 3.2;
 
-        const nextStreak = comboStreak + 1;
         lockCoilToSlot(coil.id, evalRes.slot.id, {
           x: evalRes.slot.x,
           y: evalRes.slot.y,
           radius: evalRes.slot.radius,
           angle: evalRes.slot.angle,
-          sizeAccuracy: evalRes.sizeAccuracy ?? 0.9,
-          angleAccuracy: evalRes.angleAccuracy ?? 0.95,
-          accuracyScore: evalRes.accuracyScore ?? 92,
-          accuracyFeedback: evalRes.accuracyFeedback ?? "Perfect fit!",
         });
 
         const updatedState = useQuillStore.getState();
         if (updatedState.completionModal?.open) {
           quillAudio.playCompletionArpeggio();
         } else {
-          quillAudio.playLockChime(nextStreak);
+          quillAudio.playLockChime(1);
         }
         return true;
       }
@@ -533,19 +528,18 @@ export function CardCanvas({
       toleranceMode,
       canvasSize.w,
       canvasSize.h,
-      comboStreak,
       lockCoilToSlot,
       setMismatchPill,
     ],
   );
 
-  // Also check lock-in whenever selected coil's angle or shape is changed via buttons
+  // Also check lock-in whenever selected coil's angle, radius, or shape is changed via controls
   const prevCoilSigRef = useRef<string>("");
   useEffect(() => {
     if (isFreeform || !selectedCoilId || dragRef.current) return;
     const target = coils.find((c) => c.id === selectedCoilId && !c.locked);
     if (!target) return;
-    const sig = `${target.id}:${target.angle.toFixed(1)}:${target.shape}`;
+    const sig = `${target.id}:${target.angle.toFixed(1)}:${target.radius.toFixed(4)}:${target.shape}`;
     if (prevCoilSigRef.current && prevCoilSigRef.current !== sig) {
       tryLockIn(target);
     }
@@ -625,7 +619,35 @@ export function CardCanvas({
             origCoilX: sel.x,
             origCoilY: sel.y,
             origAngle: sel.angle,
+            origRadius: sel.radius,
             startPointerAngle: (Math.atan2(pt.py - cy, pt.px - cx) * 180) / Math.PI,
+            startHandleDist: handleDist,
+            origPanX: viewRef.current.panX,
+            origPanY: viewRef.current.panY,
+            moved: false,
+          };
+          return;
+        }
+
+        // Check opposite visual Resize Handle knob (angle + 180°)
+        const rkx = cx - Math.cos(rad) * handleDist;
+        const rky = cy - Math.sin(rad) * handleDist;
+        const distToResizeKnob = Math.hypot(pt.px - rkx, pt.py - rky);
+        if (distToResizeKnob <= Math.max(24, knobR + 14)) {
+          setLiveResizeRadius(sel.radius);
+          dragRef.current = {
+            mode: "resize",
+            coilId: sel.id,
+            pointerId: e.pointerId,
+            isTouch: e.pointerType === "touch",
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            origCoilX: sel.x,
+            origCoilY: sel.y,
+            origAngle: sel.angle,
+            origRadius: sel.radius,
+            startPointerAngle: (Math.atan2(pt.py - cy, pt.px - cx) * 180) / Math.PI,
+            startHandleDist: Math.max(12, Math.hypot(pt.px - cx, pt.py - cy)),
             origPanX: viewRef.current.panX,
             origPanY: viewRef.current.panY,
             moved: false,
@@ -652,7 +674,9 @@ export function CardCanvas({
             origCoilX: c.x,
             origCoilY: c.y,
             origAngle: c.angle,
+            origRadius: c.radius,
             startPointerAngle: 0,
+            startHandleDist: 0,
             origPanX: viewRef.current.panX,
             origPanY: viewRef.current.panY,
             moved: false,
@@ -672,7 +696,9 @@ export function CardCanvas({
       origCoilX: 0,
       origCoilY: 0,
       origAngle: 0,
+      origRadius: 0,
       startPointerAngle: 0,
+      startHandleDist: 0,
       origPanX: viewRef.current.panX,
       origPanY: viewRef.current.panY,
       moved: false,
@@ -751,6 +777,20 @@ export function CardCanvas({
       const curAngle = (Math.atan2(pt.py - cy, pt.px - cx) * 180) / Math.PI;
       const delta = curAngle - drag.startPointerAngle;
       updateCoil(drag.coilId, { angle: normalizeAngle(drag.origAngle + delta) });
+    } else if (drag.mode === "resize" && drag.coilId) {
+      const cx = drag.origCoilX * pt.rectW;
+      const cy = drag.origCoilY * pt.rectH;
+      const curDist = Math.hypot(pt.px - cx, pt.py - cy);
+      const deltaPx = curDist - drag.startHandleDist;
+      const nextRadius = Math.max(
+        COIL_R_MIN,
+        Math.min(COIL_R_MAX, drag.origRadius + deltaPx / (pt.rectW * 1.45)),
+      );
+      setLiveResizeRadius(nextRadius);
+      updateCoil(drag.coilId, {
+        radius: nextRadius,
+        turns: radiusToTurns(nextRadius),
+      });
     }
   };
 
@@ -773,6 +813,9 @@ export function CardCanvas({
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     dragRef.current = null;
+    if (drag.mode === "resize") {
+      setLiveResizeRadius(null);
+    }
 
     if (drag.mode === "pan") {
       // Quick tap on paper -> inspect a placed coil, or highlight an unfilled blueprint slot
@@ -780,7 +823,7 @@ export function CardCanvas({
         selectCoil(null);
         const pt = toNormalized(e.clientX, e.clientY);
         if (pt.inside && !isFreeform && card) {
-          // Check if user tapped a placed (locked) coil to inspect its accuracy or remove it
+          // Check if user tapped a placed (locked) coil to view details or remove it
           const locked = coils.filter((c) => c.locked).reverse();
           let hitLocked: PlacedCoil | null = null;
           let hitLockedDist = Infinity;
@@ -898,37 +941,19 @@ export function CardCanvas({
         </div>
       )}
 
-      {/* Placement Accuracy Score Toast (only when enabled in Settings) */}
-      {showPlacementScore && placementToast && !mismatchPill && !inspectedCoil && (
+      {/* Live Visual Resize Readout Pill */}
+      {liveResizeRadius !== null && (
         <div
           role="status"
-          className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full bg-[#FBF7F0]/95 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap text-stone-800 shadow-lg ring-1 ring-amber-900/15 backdrop-blur-md"
+          className="animate-notice-in pointer-events-none absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-teal-800/95 px-3.5 py-1.5 text-xs font-bold whitespace-nowrap text-teal-50 shadow-lg backdrop-blur-sm"
         >
-          <span
-            className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold text-white ${
-              placementToast.score >= 92
-                ? "bg-emerald-600"
-                : placementToast.score >= 78
-                  ? "bg-amber-600"
-                  : "bg-orange-600"
-            }`}
-          >
-            {placementToast.score}%
-          </span>
-          <span>{placementToast.feedback}</span>
+          <span>Size</span>
+          <span className="font-mono">{formatCoilSizeMm(liveResizeRadius)}</span>
         </div>
       )}
 
-      {/* Inspected Placed Coil Popover (tap any placed coil to see accuracy & remove) */}
+      {/* Inspected Placed Coil Popover (tap any placed coil to view details or remove) */}
       {inspectedCoil && (() => {
-        const score =
-          inspectedCoil.accuracyScore ??
-          Math.round(
-            (((inspectedCoil.sizeAccuracy ?? 0.9) + (inspectedCoil.angleAccuracy ?? 0.95)) / 2) *
-              100,
-          );
-        const feedback =
-          inspectedCoil.accuracyFeedback ?? (score >= 95 ? "Perfect fit!" : "Nice placement");
         const colorSpec = getPaperColor(inspectedCoil.colorId);
         const shapeSpec = SHAPE_BY_TYPE[inspectedCoil.shape];
         return (
@@ -943,19 +968,11 @@ export function CardCanvas({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-extrabold text-stone-900">{shapeSpec.label}</span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold text-white ${
-                    score >= 92
-                      ? "bg-emerald-600"
-                      : score >= 78
-                        ? "bg-amber-600"
-                        : "bg-orange-600"
-                  }`}
-                >
-                  {score}%
+                <span className="rounded-full bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                  {formatCoilSizeMm(inspectedCoil.radius)}
                 </span>
               </div>
-              <p className="text-[11px] font-medium text-stone-600">{feedback}</p>
+              <p className="text-[11px] font-medium text-stone-500">{colorSpec.name}</p>
             </div>
             <button
               type="button"
@@ -981,13 +998,6 @@ export function CardCanvas({
           </div>
         );
       })()}
-
-      {/* Combo Streak Badge */}
-      {comboStreak >= 2 && !isFreeform && (
-        <div className="pointer-events-none absolute top-3 right-3 z-10 rounded-full bg-amber-600/90 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-white shadow-sm">
-          {comboStreak}× Flow
-        </div>
-      )}
 
       {/* Reset Pan/Zoom Pill */}
       {isViewModified && (

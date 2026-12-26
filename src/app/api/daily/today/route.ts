@@ -31,7 +31,7 @@ export async function GET() {
 
       if (session?.user) {
         const compRows = await sql`
-          SELECT challenge_date, accuracy_score, stars, duration_ms, discarded_count, is_archive_play, completed_at
+          SELECT challenge_date, duration_ms, discarded_count, is_archive_play, completed_at
           FROM quill_daily_completions
           WHERE user_id = ${session.user.id} AND challenge_date = ${today}
           LIMIT 1
@@ -40,8 +40,6 @@ export async function GET() {
           const r = compRows[0];
           completion = {
             challengeDate: String(r.challenge_date),
-            accuracyScore: Number(r.accuracy_score),
-            stars: Number(r.stars),
             durationMs: Number(r.duration_ms),
             discardedCount: Number(r.discarded_count),
             isArchivePlay: Boolean(r.is_archive_play),

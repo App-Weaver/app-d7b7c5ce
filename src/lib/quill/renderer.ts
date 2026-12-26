@@ -505,6 +505,66 @@ export function drawQuilledCoil(
       ctx.arc(-cosA * innerRingR, -sinA * innerRingR, 3.5 * pxScale, 0, Math.PI * 2);
       ctx.fill();
     }
+
+    // Visual Resize Handle on the opposite side (angle + 180°) with double-headed radial arrow
+    const rsx = -cosA * innerRingR;
+    const rsy = -sinA * innerRingR;
+    const rkx = -cosA * handleDist;
+    const rky = -sinA * handleDist;
+
+    ctx.strokeStyle = "rgba(15, 118, 110, 0.85)";
+    ctx.lineWidth = Math.max(2, 2.2 * pxScale);
+    ctx.beginPath();
+    ctx.moveTo(rsx, rsy);
+    ctx.lineTo(rkx, rky);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.shadowColor = "rgba(42, 33, 27, 0.25)";
+    ctx.shadowBlur = 6 * pxScale;
+    ctx.shadowOffsetY = 2 * pxScale;
+    ctx.fillStyle = "#0F766E";
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.lineWidth = Math.max(2, 2.2 * pxScale);
+    ctx.beginPath();
+    ctx.arc(rkx, rky, knobR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp radial double-arrow icon (↔) inside the resize knob
+    ctx.save();
+    ctx.translate(rkx, rky);
+    ctx.rotate(rad);
+    const halfSpan = knobR * 0.48;
+    const arrowW = 2.6 * pxScale;
+    const arrowL = 3.0 * pxScale;
+    ctx.strokeStyle = "#F0FDFA";
+    ctx.fillStyle = "#F0FDFA";
+    ctx.lineWidth = Math.max(1.5, 1.75 * pxScale);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-halfSpan + arrowL * 0.5, 0);
+    ctx.lineTo(halfSpan - arrowL * 0.5, 0);
+    ctx.stroke();
+
+    // Left arrowhead
+    ctx.beginPath();
+    ctx.moveTo(-halfSpan - 0.6 * pxScale, 0);
+    ctx.lineTo(-halfSpan + arrowL, -arrowW);
+    ctx.lineTo(-halfSpan + arrowL, arrowW);
+    ctx.closePath();
+    ctx.fill();
+
+    // Right arrowhead
+    ctx.beginPath();
+    ctx.moveTo(halfSpan + 0.6 * pxScale, 0);
+    ctx.lineTo(halfSpan - arrowL, -arrowW);
+    ctx.lineTo(halfSpan - arrowL, arrowW);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
     ctx.restore();
   }
 

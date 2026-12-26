@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
   const { year, month: monthNum, firstWeekday, days } = getMonthDates(month);
   const completionsByDate: Record<
     string,
-    { accuracyScore: number; stars: number; durationMs: number; isArchivePlay: boolean }
+    { durationMs: number; isArchivePlay: boolean }
   > = {};
 
   try {
@@ -28,15 +28,13 @@ export async function GET(request: NextRequest) {
     if (sql && session?.user) {
       await ensureQuillSchema();
       const rows = await sql`
-        SELECT challenge_date, accuracy_score, stars, duration_ms, is_archive_play
+        SELECT challenge_date, duration_ms, is_archive_play
         FROM quill_daily_completions
         WHERE user_id = ${session.user.id}
           AND challenge_date LIKE ${`${month}-%`}
       `;
       for (const r of rows) {
         completionsByDate[String(r.challenge_date)] = {
-          accuracyScore: Number(r.accuracy_score),
-          stars: Number(r.stars),
           durationMs: Number(r.duration_ms),
           isArchivePlay: Boolean(r.is_archive_play),
         };

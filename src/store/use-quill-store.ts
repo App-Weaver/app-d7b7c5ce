@@ -10,7 +10,6 @@ import {
   previousDateString,
 } from "@/lib/quill/daily";
 import {
-  computeCardScore,
   defaultTightnessForShape,
   normalizeAngle,
   radiusToTurns,
@@ -158,20 +157,16 @@ interface QuillStoreState {
   hintSlotId: string | null;
   workbench: WorkbenchCoil;
   discardedCount: number;
-  comboStreak: number;
   cardStartedAt: number;
   mismatchPill: { reason: MismatchReason; ts: number } | null;
-  placementToast: { score: number; feedback: string; ts: number } | null;
   completionModal: {
     open: boolean;
     cardId: string;
     cardTitle: string;
-    accuracy: number;
-    stars: number;
     durationMs: number;
+    coilCount: number;
     isDaily: boolean;
     dailyDate?: string;
-    slotAccuracies: number[];
     newlyUnlocked?: string | null;
   } | null;
 
@@ -180,7 +175,6 @@ interface QuillStoreState {
   hapticsEnabled: boolean;
   toleranceMode: ToleranceMode;
   coilPadSide: "left" | "right";
-  showPlacementScore: boolean;
 
   // Persistent Meta Loop
   progress: Record<string, CardProgressRecord>;
@@ -212,10 +206,6 @@ interface QuillStoreState {
       y: number;
       radius: number;
       angle: number;
-      sizeAccuracy: number;
-      angleAccuracy: number;
-      accuracyScore: number;
-      accuracyFeedback: string;
     },
   ) => void;
   removeCoil: (coilId: string, countAsDiscard?: boolean) => void;
@@ -224,7 +214,6 @@ interface QuillStoreState {
   undo: () => void;
   clearFreeform: () => void;
   setMismatchPill: (reason: MismatchReason | null) => void;
-  setPlacementToast: (toast: { score: number; feedback: string } | null) => void;
   closeCompletionModal: () => void;
   setCardstock: (id: CardstockId) => void;
   setFinish: (id: StripFinishId) => void;
@@ -232,7 +221,6 @@ interface QuillStoreState {
   setHapticsEnabled: (v: boolean) => void;
   setToleranceMode: (mode: ToleranceMode) => void;
   setCoilPadSide: (side: "left" | "right") => void;
-  setShowPlacementScore: (v: boolean) => void;
   hydrateFromServer: (payload: {
     user: SignedInUser | null;
     progress?: Record<string, CardProgressRecord>;
@@ -267,17 +255,14 @@ export const useQuillStore = create<QuillStoreState>()(
         ready: false,
       },
       discardedCount: 0,
-      comboStreak: 0,
       cardStartedAt: Date.now(),
       mismatchPill: null,
-      placementToast: null,
       completionModal: null,
 
       soundEnabled: true,
       hapticsEnabled: true,
       toleranceMode: "standard",
       coilPadSide: "right",
-      showPlacementScore: false,
 
       progress: {},
       dailyCompletions: {},
@@ -337,7 +322,6 @@ export const useQuillStore = create<QuillStoreState>()(
             ready: false,
           },
           discardedCount: 0,
-          comboStreak: 0,
           cardStartedAt: Date.now(),
           mismatchPill: null,
           completionModal: null,
@@ -372,7 +356,6 @@ export const useQuillStore = create<QuillStoreState>()(
             ready: false,
           },
           discardedCount: 0,
-          comboStreak: 0,
           cardStartedAt: Date.now(),
           mismatchPill: null,
           completionModal: null,
@@ -481,10 +464,6 @@ export const useQuillStore = create<QuillStoreState>()(
                 y: snapPose.y,
                 radius: snapPose.radius,
                 angle: snapPose.angle,
-                sizeAccuracy: snapPose.sizeAccuracy,
-                angleAccuracy: snapPose.angleAccuracy,
-                accuracyScore: snapPose.accuracyScore,
-                accuracyFeedback: snapPose.accuracyFeedback,
                 locked: true,
                 lockedAt: Date.now(),
               }
@@ -505,8 +484,6 @@ export const useQuillStore = create<QuillStoreState>()(
             cardId: card.id,
             status: prevRecord?.status === "completed" ? "completed" : "in_progress",
             placedPieces: nextCoils,
-            bestAccuracy: prevRecord?.bestAccuracy ?? 0,
-            bestStars: prevRecord?.bestStars ?? 0,
             bestTimeMs: prevRecord?.bestTimeMs ?? 0,
             completedAt: prevRecord?.completedAt,
             updatedAt: nowIso,
@@ -517,15 +494,7 @@ export const useQuillStore = create<QuillStoreState>()(
           set({
             placedCoils: nextCoils,
             selectedCoilId: null,
-            comboStreak: s.comboStreak + 1,
             mismatchPill: null,
-            placementToast: s.showPlacementScore
-              ? {
-                  score: snapPose.accuracyScore,
-                  feedback: snapPose.accuracyFeedback,
-                  ts: Date.now(),
-                }
-              : null,
             hintSlotId: nextHint?.id ?? null,
             progress: { ...s.progress, [card.id]: updatedRecord },
           });
@@ -542,18 +511,10 @@ export const useQuillStore = create<QuillStoreState>()(
         }
 
         // Card completed!
-        const { accuracy, stars } = computeCardScore(lockedCoils, s.discardedCount);
-        const slotAccuracies = card.slots.map((sl) => {
-          const match = lockedCoils.find((c) => c.slotId === sl.id);
-          return match ? ((match.sizeAccuracy ?? 0.85) + (match.angleAccuracy ?? 0.9)) / 2 : 0.85;
-        });
-
         const completedRecord: CardProgressRecord = {
           cardId: card.id,
           status: "completed",
           placedPieces: nextCoils,
-          bestAccuracy: Math.max(prevRecord?.bestAccuracy ?? 0, accuracy),
-          bestStars: Math.max(prevRecord?.bestStars ?? 0, stars),
           bestTimeMs:
             prevRecord?.bestTimeMs && prevRecord.bestTimeMs > 0
               ? Math.min(prevRecord.bestTimeMs, durationMs)
@@ -586,8 +547,6 @@ export const useQuillStore = create<QuillStoreState>()(
           }
           nextDailyCompletions[s.activeDailyDate] = {
             challengeDate: s.activeDailyDate,
-            accuracyScore: Math.max(prevDaily?.accuracyScore ?? 0, accuracy),
-            stars: Math.max(prevDaily?.stars ?? 0, stars),
             durationMs:
               prevDaily?.durationMs && prevDaily.durationMs > 0
                 ? Math.min(prevDaily.durationMs, durationMs)
@@ -625,7 +584,6 @@ export const useQuillStore = create<QuillStoreState>()(
         set({
           placedCoils: nextCoils,
           selectedCoilId: null,
-          comboStreak: s.comboStreak + 1,
           mismatchPill: null,
           hintSlotId: null,
           progress: nextProgress,
@@ -643,12 +601,10 @@ export const useQuillStore = create<QuillStoreState>()(
             open: true,
             cardId: card.id,
             cardTitle: card.title,
-            accuracy,
-            stars,
             durationMs,
+            coilCount: card.slots.length,
             isDaily,
             dailyDate: s.activeDailyDate ?? undefined,
-            slotAccuracies,
             newlyUnlocked,
           },
         });
@@ -667,8 +623,6 @@ export const useQuillStore = create<QuillStoreState>()(
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 challengeDate: s.activeDailyDate,
-                accuracyScore: accuracy,
-                stars,
                 durationMs,
                 discardedCount: s.discardedCount,
                 isArchivePlay,
@@ -714,8 +668,6 @@ export const useQuillStore = create<QuillStoreState>()(
               ? "completed"
               : "in_progress",
           placedPieces: nextCoils,
-          bestAccuracy: prevRecord?.bestAccuracy ?? 0,
-          bestStars: prevRecord?.bestStars ?? 0,
           bestTimeMs: prevRecord?.bestTimeMs ?? 0,
           completedAt: prevRecord?.completedAt,
           updatedAt: nowIso,
@@ -726,7 +678,6 @@ export const useQuillStore = create<QuillStoreState>()(
           placedCoils: nextCoils,
           hintSlotId: target.slotId ?? s.hintSlotId,
           discardedCount: s.discardedCount + 1,
-          comboStreak: 0,
           progress: { ...s.progress, [card.id]: updatedRecord },
         });
         if (s.user) {
@@ -737,11 +688,6 @@ export const useQuillStore = create<QuillStoreState>()(
           }).catch(() => {});
         }
       },
-
-      setPlacementToast: (toast) =>
-        set({
-          placementToast: toast ? { ...toast, ts: Date.now() } : null,
-        }),
 
       nudgeSelectedAngle: (deltaDeg) =>
         set((s) => {
@@ -775,10 +721,9 @@ export const useQuillStore = create<QuillStoreState>()(
         })),
 
       setMismatchPill: (reason) =>
-        set((s) => ({
+        set({
           mismatchPill: reason ? { reason, ts: Date.now() } : null,
-          comboStreak: reason ? 0 : s.comboStreak,
-        })),
+        }),
 
       closeCompletionModal: () => set({ completionModal: null }),
 
@@ -788,11 +733,6 @@ export const useQuillStore = create<QuillStoreState>()(
       setHapticsEnabled: (v) => set({ hapticsEnabled: v }),
       setToleranceMode: (mode) => set({ toleranceMode: mode }),
       setCoilPadSide: (side) => set({ coilPadSide: side }),
-      setShowPlacementScore: (v) =>
-        set((s) => ({
-          showPlacementScore: v,
-          placementToast: v ? s.placementToast : null,
-        })),
 
       hydrateFromServer: ({ user, progress, dailyCompletions, stats }) =>
         set((s) => {
@@ -845,7 +785,6 @@ export const useQuillStore = create<QuillStoreState>()(
         hapticsEnabled: s.hapticsEnabled,
         toleranceMode: s.toleranceMode,
         coilPadSide: s.coilPadSide,
-        showPlacementScore: s.showPlacementScore,
         progress: s.progress,
         dailyCompletions: s.dailyCompletions,
         stats: s.stats,
