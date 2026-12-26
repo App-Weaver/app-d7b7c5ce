@@ -10,6 +10,7 @@ import {
   previousDateString,
 } from "@/lib/quill/daily";
 import {
+  computeCardScore,
   defaultTightnessForShape,
   normalizeAngle,
   radiusToTurns,
@@ -163,6 +164,7 @@ interface QuillStoreState {
     open: boolean;
     cardId: string;
     cardTitle: string;
+    stars: number;
     durationMs: number;
     coilCount: number;
     isDaily: boolean;
@@ -484,6 +486,7 @@ export const useQuillStore = create<QuillStoreState>()(
             cardId: card.id,
             status: prevRecord?.status === "completed" ? "completed" : "in_progress",
             placedPieces: nextCoils,
+            bestStars: prevRecord?.status === "completed" ? computeCardScore().stars : 0,
             bestTimeMs: prevRecord?.bestTimeMs ?? 0,
             completedAt: prevRecord?.completedAt,
             updatedAt: nowIso,
@@ -510,11 +513,13 @@ export const useQuillStore = create<QuillStoreState>()(
           return;
         }
 
-        // Card completed!
+        // Card completed — always award 3 stars
+        const { stars } = computeCardScore();
         const completedRecord: CardProgressRecord = {
           cardId: card.id,
           status: "completed",
           placedPieces: nextCoils,
+          bestStars: stars,
           bestTimeMs:
             prevRecord?.bestTimeMs && prevRecord.bestTimeMs > 0
               ? Math.min(prevRecord.bestTimeMs, durationMs)
@@ -547,6 +552,7 @@ export const useQuillStore = create<QuillStoreState>()(
           }
           nextDailyCompletions[s.activeDailyDate] = {
             challengeDate: s.activeDailyDate,
+            stars,
             durationMs:
               prevDaily?.durationMs && prevDaily.durationMs > 0
                 ? Math.min(prevDaily.durationMs, durationMs)
@@ -601,6 +607,7 @@ export const useQuillStore = create<QuillStoreState>()(
             open: true,
             cardId: card.id,
             cardTitle: card.title,
+            stars,
             durationMs,
             coilCount: card.slots.length,
             isDaily,
@@ -623,6 +630,7 @@ export const useQuillStore = create<QuillStoreState>()(
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 challengeDate: s.activeDailyDate,
+                stars,
                 durationMs,
                 discardedCount: s.discardedCount,
                 isArchivePlay,
@@ -668,6 +676,7 @@ export const useQuillStore = create<QuillStoreState>()(
               ? "completed"
               : "in_progress",
           placedPieces: nextCoils,
+          bestStars: prevRecord?.status === "completed" ? computeCardScore().stars : 0,
           bestTimeMs: prevRecord?.bestTimeMs ?? 0,
           completedAt: prevRecord?.completedAt,
           updatedAt: nowIso,

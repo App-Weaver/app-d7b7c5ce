@@ -40,6 +40,7 @@ export async function GET() {
           const r = compRows[0];
           completion = {
             challengeDate: String(r.challenge_date),
+            stars: 3,
             durationMs: Number(r.duration_ms),
             discardedCount: Number(r.discarded_count),
             isArchivePlay: Boolean(r.is_archive_play),

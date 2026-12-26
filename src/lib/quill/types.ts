@@ -146,6 +146,7 @@ export interface CardProgressRecord {
   cardId: string;
   status: "in_progress" | "completed";
   placedPieces: PlacedCoil[];
+  bestStars: number;
   bestTimeMs: number;
   completedAt?: string;
   updatedAt: string;
@@ -155,6 +156,7 @@ export interface CardProgressRecord {
 
 export interface DailyCompletionRecord {
   challengeDate: string; // YYYY-MM-DD
+  stars: number;
   durationMs: number;
   discardedCount: number;
   isArchivePlay: boolean;

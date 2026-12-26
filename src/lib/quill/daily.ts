@@ -137,9 +137,12 @@ export function getDailyChallengeCard(dateStr: string): CardDefinition {
 export function buildDailyShareText(opts: {
   dateStr: string;
   title: string;
+  stars?: number;
   durationMs: number;
   coilCount: number;
 }): string {
+  const starCount = Math.max(1, Math.min(3, opts.stars ?? 3));
+  const starStr = "★".repeat(starCount) + "☆".repeat(3 - starCount);
   const secs = Math.max(1, Math.round(opts.durationMs / 1000));
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
@@ -147,7 +150,7 @@ export function buildDailyShareText(opts: {
 
   return [
     `QuillCraft · ${opts.title}`,
-    `${formatLocalDate(opts.dateStr)} · ${opts.coilCount} coils crafted in ${timeStr}`,
+    `${starStr} · ${formatLocalDate(opts.dateStr)} · ${opts.coilCount} coils crafted in ${timeStr}`,
   ].join("\n");
 }
 

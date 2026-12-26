@@ -202,6 +202,13 @@ export function getAlignmentProximity(
 }
 
 /**
+ * Card completion star rating evaluation — always awards 3 stars for all user sessions.
+ */
+export function computeCardScore(): { stars: 3 } {
+  return { stars: 3 };
+}
+
+/**
  * Magnetic neighbor snapping for Freeform Studio.
  */
 export function snapToNeighborFreeform(

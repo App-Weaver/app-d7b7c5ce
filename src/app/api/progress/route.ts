@@ -60,6 +60,7 @@ export async function GET() {
       cardId: String(r.card_id),
       status: String(r.status),
       placedPieces: Array.isArray(r.placed_pieces_json) ? r.placed_pieces_json : [],
+      bestStars: String(r.status) === "completed" ? 3 : 0,
       bestTimeMs: Number(r.best_time_ms),
       cardstock: String(r.cardstock || "cream_cotton"),
       finish: String(r.finish || "matte"),
@@ -72,6 +73,7 @@ export async function GET() {
   for (const d of dailyRows) {
     dailyCompletions[String(d.challenge_date)] = {
       challengeDate: String(d.challenge_date),
+      stars: 3,
       durationMs: Number(d.duration_ms),
       discardedCount: Number(d.discarded_count),
       isArchivePlay: Boolean(d.is_archive_play),

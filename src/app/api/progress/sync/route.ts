@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
       const pieces = Array.isArray(item.placedPieces) ? item.placedPieces.slice(0, 120) : [];
       await sql`
         INSERT INTO quill_card_progress (
-          id, user_id, card_id, status, placed_pieces_json, best_time_ms, cardstock, finish, completed_at
+          id, user_id, card_id, status, placed_pieces_json, best_stars, best_time_ms, cardstock, finish, completed_at
         )
         VALUES (
           ${rowId},
@@ -60,6 +60,7 @@ export async function POST(request: NextRequest) {
           ${cardId},
           ${status},
           ${JSON.stringify(pieces)}::jsonb,
+          ${status === "completed" ? 3 : 0},
           ${Math.round(Number(item.bestTimeMs) || 0)},
           ${typeof item.cardstock === "string" ? item.cardstock.slice(0, 40) : "cream_cotton"},
           ${typeof item.finish === "string" ? item.finish.slice(0, 40) : "matte"},
@@ -69,6 +70,10 @@ export async function POST(request: NextRequest) {
           status = CASE
             WHEN quill_card_progress.status = 'completed' OR EXCLUDED.status = 'completed' THEN 'completed'
             ELSE 'in_progress'
+          END,
+          best_stars = CASE
+            WHEN quill_card_progress.status = 'completed' OR EXCLUDED.status = 'completed' THEN 3
+            ELSE 0
           END,
           updated_at = NOW()
       `;
@@ -82,17 +87,19 @@ export async function POST(request: NextRequest) {
       const rowId = `${session.user.id}:${dateStr}`;
       await sql`
         INSERT INTO quill_daily_completions (
-          id, user_id, challenge_date, duration_ms, discarded_count, is_archive_play
+          id, user_id, challenge_date, stars, duration_ms, discarded_count, is_archive_play
         )
         VALUES (
           ${rowId},
           ${session.user.id},
           ${dateStr},
+          ${3},
           ${Math.round(Number(comp.durationMs) || 0)},
           ${Math.round(Number(comp.discardedCount) || 0)},
           ${Boolean(comp.isArchivePlay)}
         )
         ON CONFLICT (user_id, challenge_date) DO UPDATE SET
+          stars = 3,
           duration_ms = CASE
             WHEN quill_daily_completions.duration_ms = 0 THEN EXCLUDED.duration_ms
             ELSE LEAST(quill_daily_completions.duration_ms, EXCLUDED.duration_ms)

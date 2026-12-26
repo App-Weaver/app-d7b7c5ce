@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
   const { year, month: monthNum, firstWeekday, days } = getMonthDates(month);
   const completionsByDate: Record<
     string,
-    { durationMs: number; isArchivePlay: boolean }
+    { stars: number; durationMs: number; isArchivePlay: boolean }
   > = {};
 
   try {
@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
       `;
       for (const r of rows) {
         completionsByDate[String(r.challenge_date)] = {
+          stars: 3,
           durationMs: Number(r.duration_ms),
           isArchivePlay: Boolean(r.is_archive_play),
         };

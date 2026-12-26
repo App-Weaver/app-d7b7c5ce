@@ -39,6 +39,7 @@ export async function PUT(
 
   const status = body.status === "completed" ? "completed" : "in_progress";
   const placedPieces = Array.isArray(body.placedPieces) ? body.placedPieces.slice(0, 120) : [];
+  const bestStars = status === "completed" ? 3 : 0;
   const bestTimeMs = Math.max(0, Math.round(Number(body.bestTimeMs) || 0));
   const cardstock = typeof body.cardstock === "string" ? body.cardstock.slice(0, 40) : "cream_cotton";
   const finish = typeof body.finish === "string" ? body.finish.slice(0, 40) : "matte";
@@ -46,7 +47,7 @@ export async function PUT(
 
   await sql`
     INSERT INTO quill_card_progress (
-      id, user_id, card_id, status, placed_pieces_json, best_time_ms, cardstock, finish, completed_at, updated_at
+      id, user_id, card_id, status, placed_pieces_json, best_stars, best_time_ms, cardstock, finish, completed_at, updated_at
     )
     VALUES (
       ${rowId},
@@ -54,6 +55,7 @@ export async function PUT(
       ${cardId},
       ${status},
       ${JSON.stringify(placedPieces)}::jsonb,
+      ${bestStars},
       ${bestTimeMs},
       ${cardstock},
       ${finish},
@@ -66,6 +68,10 @@ export async function PUT(
         ELSE 'in_progress'
       END,
       placed_pieces_json = EXCLUDED.placed_pieces_json,
+      best_stars = CASE
+        WHEN quill_card_progress.status = 'completed' OR EXCLUDED.status = 'completed' THEN 3
+        ELSE 0
+      END,
       best_time_ms = CASE
         WHEN EXCLUDED.best_time_ms = 0 THEN quill_card_progress.best_time_ms
         WHEN quill_card_progress.best_time_ms = 0 THEN EXCLUDED.best_time_ms

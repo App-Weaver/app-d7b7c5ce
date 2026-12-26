@@ -51,12 +51,13 @@ export async function POST(request: NextRequest) {
 
   await sql`
     INSERT INTO quill_daily_completions (
-      id, user_id, challenge_date, duration_ms, discarded_count, is_archive_play
+      id, user_id, challenge_date, stars, duration_ms, discarded_count, is_archive_play
     )
     VALUES (
-      ${rowId}, ${session.user.id}, ${challengeDate}, ${durationMs}, ${discardedCount}, ${isArchivePlay}
+      ${rowId}, ${session.user.id}, ${challengeDate}, ${3}, ${durationMs}, ${discardedCount}, ${isArchivePlay}
     )
     ON CONFLICT (user_id, challenge_date) DO UPDATE SET
+      stars = 3,
       duration_ms = CASE
         WHEN quill_daily_completions.duration_ms = 0 THEN EXCLUDED.duration_ms
         ELSE LEAST(quill_daily_completions.duration_ms, EXCLUDED.duration_ms)

@@ -47,6 +47,7 @@ export function DailySheet() {
     const text = buildDailyShareText({
       dateStr: todayLocal,
       title: todayCard.title,
+      stars: todayCompletion.stars || 3,
       durationMs: todayCompletion.durationMs,
       coilCount: todayCard.slots.length,
     });
@@ -84,7 +85,7 @@ export function DailySheet() {
           {todayCompletion ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">
-                <Check className="h-3.5 w-3.5" /> Crafted
+                <Check className="h-3.5 w-3.5" /> {"★".repeat(todayCompletion.stars || 3)}
               </span>
               <button
                 type="button"
@@ -174,7 +175,11 @@ export function DailySheet() {
                 }`}
               >
                 <span>{dayNum}</span>
-                {comp && <Check className="h-2.5 w-2.5 text-emerald-100" />}
+                {comp && (
+                  <span className="text-[8px] leading-none text-emerald-100">
+                    {"★".repeat(comp.stars || 3)}
+                  </span>
+                )}
               </button>
             );
           })}
