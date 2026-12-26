@@ -1,5 +1,5 @@
 import { COLOR_BY_ID } from "./colors";
-import { cardDistance, normalizeAngle } from "./geometry";
+import { canonicalizeShapePose, cardDistance, normalizeAngle } from "./geometry";
 import {
   CARD_ASPECT,
   COIL_R_MAX,
@@ -42,12 +42,13 @@ export function single(
   angle = 0,
   layer = 1,
 ): SlotDraft {
+  const canonical = canonicalizeShapePose(shape, angle);
   return {
     x: round4(x),
     y: round4(y),
     radius: clampRadius(radius),
-    angle: Math.round(normalizeAngle(angle)),
-    shape,
+    angle: Math.round(canonical.angle),
+    shape: canonical.shape,
     colorId,
     layer,
   };

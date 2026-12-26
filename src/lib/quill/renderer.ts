@@ -4,6 +4,7 @@ import {
   generateCoilPolylines,
   radiusToTurns,
   sampleShapeContour,
+  sampleSScrollBlueprintCurve,
   transformPolylineToWorld,
   type CoilPolylines,
   type Vec2,
@@ -171,6 +172,15 @@ function strokeWorldPolyline(
 /**
  * Draw a color-coded blueprint underprinting slot on the cardstock.
  */
+let cachedSScrollBlueprintCurve: Vec2[] | null = null;
+
+function getUnitSScrollCurve(): Vec2[] {
+  if (!cachedSScrollBlueprintCurve) {
+    cachedSScrollBlueprintCurve = sampleSScrollBlueprintCurve();
+  }
+  return cachedSScrollBlueprintCurve;
+}
+
 export function drawBlueprintSlot(
   ctx: CanvasRenderingContext2D,
   slot: BlueprintSlot,
@@ -192,6 +202,42 @@ export function drawBlueprintSlot(
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(rad);
+
+  if (slot.shape === "s_scroll") {
+    // Render the actual S-Scroll double-curl curve on the card blueprint so it is unmistakably an S-shape
+    const curve = getUnitSScrollCurve();
+    const fillAlpha = opts.highlighted ? 0.22 : opts.cardstockIsDark ? 0.18 : 0.13;
+    traceContour(ctx, pts, rPx);
+    ctx.fillStyle = hexToRgba(color.hex, fillAlpha);
+    ctx.fill();
+
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = hexToRgba(
+      opts.cardstockIsDark ? color.highlightHex : color.edgeHex,
+      opts.highlighted ? 0.95 : 0.72,
+    );
+    ctx.lineWidth = opts.highlighted ? Math.max(2.1, rPx * 0.1) : Math.max(1.5, rPx * 0.075);
+    ctx.beginPath();
+    for (let i = 0; i < curve.length; i++) {
+      const px = curve[i].x * rPx;
+      const py = curve[i].y * rPx;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    if (opts.highlighted) {
+      const pulse = opts.pulsePhase ?? 0.5;
+      ctx.strokeStyle = hexToRgba(color.hex, 0.35 + 0.3 * Math.sin(pulse * Math.PI * 2));
+      ctx.lineWidth = Math.max(2, rPx * 0.09);
+      traceContour(ctx, pts, rPx * (1.1 + 0.06 * Math.sin(pulse * Math.PI * 2)));
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return;
+  }
 
   traceContour(ctx, pts, rPx);
 

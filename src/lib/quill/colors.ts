@@ -53,13 +53,16 @@ export const SHAPE_LIST: ShapeMeta[] = [
   { type: "curved_teardrop_right", label: "Curved Right", shortLabel: "Curve R", symmetryFold: 1, mirrored: "right", tightness: 0.55 },
   { type: "heart", label: "Heart", shortLabel: "Heart", symmetryFold: 1, tightness: 0.5 },
   { type: "square", label: "Square", shortLabel: "Square", symmetryFold: 4, tightness: 0.58 },
-  { type: "diamond", label: "Diamond", shortLabel: "Diamond", symmetryFold: 4, tightness: 0.58 },
   { type: "s_scroll", label: "S-Scroll", shortLabel: "S-Scroll", symmetryFold: 2, tightness: 0.42 },
 ];
 
-export const SHAPE_BY_TYPE: Record<ShapeType, ShapeMeta> = Object.fromEntries(
-  SHAPE_LIST.map((s) => [s.type, s]),
-) as Record<ShapeType, ShapeMeta>;
+const SQUARE_META = SHAPE_LIST.find((s) => s.type === "square")!;
+
+export const SHAPE_BY_TYPE: Record<ShapeType, ShapeMeta> = {
+  ...(Object.fromEntries(SHAPE_LIST.map((s) => [s.type, s])) as Record<ShapeType, ShapeMeta>),
+  // Legacy alias: diamond shares the unified square base shape rotated by 45°
+  diamond: SQUARE_META,
+};
 
 export const CARD_PACKS: CardPackMeta[] = [
   {

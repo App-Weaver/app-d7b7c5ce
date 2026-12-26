@@ -67,17 +67,11 @@ export function ShapeIcon({
           <circle cx="20.5" cy="12.5" r="2.2" />
         </>
       )}
-      {shape === "square" && (
-        <>
-          <rect x="6" y="6" width="20" height="20" rx="3.5" />
-          <rect x="11" y="11" width="10" height="10" rx="2" />
-        </>
-      )}
-      {shape === "diamond" && (
-        <>
-          <path d="M16 4.5 27.5 16 16 27.5 4.5 16Z" />
-          <path d="M16 10.5 21.5 16 16 21.5 10.5 16Z" />
-        </>
+      {(shape === "square" || shape === "diamond") && (
+        <g transform={shape === "diamond" ? "rotate(45 16 16)" : undefined}>
+          <rect x="6.5" y="6.5" width="19" height="19" rx="3.2" />
+          <rect x="11.2" y="11.2" width="9.6" height="9.6" rx="1.8" />
+        </g>
       )}
       {shape === "s_scroll" && (
         <path d="M9.5 18.5c-2.8 0-4.5-2.2-4-4.8.5-2.5 3.3-4.2 6-3 2.8 1.2 4.5 5.3 7.5 6.8 3 1.5 6.5.2 7.2-2.6.6-2.5-1.2-5-3.8-5.2-2.2-.2-3.8 1.4-3.6 3.3M9.5 18.5c2 0 3.2-1.5 3-3.2" />

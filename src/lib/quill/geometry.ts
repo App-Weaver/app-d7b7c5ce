@@ -77,6 +77,19 @@ export function normalizeAngle(deg: number): number {
 }
 
 /**
+ * Consolidate legacy "diamond" into the canonical "square" base shape with +45° rotation.
+ */
+export function canonicalizeShapePose(
+  shape: ShapeType,
+  angleDeg: number,
+): { shape: ShapeType; angle: number } {
+  if (shape === "diamond") {
+    return { shape: "square", angle: normalizeAngle(angleDeg + 45) };
+  }
+  return { shape, angle: normalizeAngle(angleDeg) };
+}
+
+/**
  * Minimum angular difference in degrees accounting for rotational symmetry fold.
  */
 export function angularDiffForSymmetry(
@@ -121,14 +134,17 @@ export function evaluatePlacement(
     return { locked: false };
   }
 
+  const coilPose = canonicalizeShapePose(coil.shape, coil.angle);
+
   for (const { slot, dist } of nearby) {
     if (dist > POS_TOLERANCE) continue;
-    const meta = SHAPE_BY_TYPE[slot.shape];
+    const slotPose = canonicalizeShapePose(slot.shape, slot.angle);
+    const meta = SHAPE_BY_TYPE[slotPose.shape];
     const colorOk = coil.colorId === slot.colorId;
-    const shapeOk = coil.shape === slot.shape;
+    const shapeOk = coilPose.shape === slotPose.shape;
     const radiusDelta = Math.abs(coil.radius - slot.radius) / slot.radius;
     const sizeOk = radiusDelta <= tol.radiusRatio;
-    const angleDiff = angularDiffForSymmetry(coil.angle, slot.angle, meta.symmetryFold);
+    const angleDiff = angularDiffForSymmetry(coilPose.angle, slotPose.angle, meta.symmetryFold);
     const angleOk = angleDiff <= tol.angleDeg;
 
     if (colorOk && shapeOk && sizeOk && angleOk) {
@@ -145,10 +161,11 @@ export function evaluatePlacement(
   }
 
   const slot = closest.slot;
+  const closestPose = canonicalizeShapePose(slot.shape, slot.angle);
   if (coil.colorId !== slot.colorId) {
     return { locked: false, slot, reason: "wrong_color" };
   }
-  if (coil.shape !== slot.shape) {
+  if (coilPose.shape !== closestPose.shape) {
     return { locked: false, slot, reason: "wrong_shape" };
   }
   const minR = slot.radius * (1 - tol.radiusRatio);
@@ -183,12 +200,14 @@ export function getAlignmentProximity(
   }
 
   if (!bestSlot) return { slot: null, proximity: 0, isAligned: false };
-  if (bestSlot.colorId !== coil.colorId || bestSlot.shape !== coil.shape) {
+  const coilPose = canonicalizeShapePose(coil.shape, coil.angle);
+  const slotPose = canonicalizeShapePose(bestSlot.shape, bestSlot.angle);
+  if (bestSlot.colorId !== coil.colorId || slotPose.shape !== coilPose.shape) {
     return { slot: bestSlot, proximity: 0, isAligned: false };
   }
 
-  const meta = SHAPE_BY_TYPE[bestSlot.shape];
-  const angleDiff = angularDiffForSymmetry(coil.angle, bestSlot.angle, meta.symmetryFold);
+  const meta = SHAPE_BY_TYPE[slotPose.shape];
+  const angleDiff = angularDiffForSymmetry(coilPose.angle, slotPose.angle, meta.symmetryFold);
   const radiusDelta = Math.abs(coil.radius - bestSlot.radius) / bestSlot.radius;
   const angleScore = meta.symmetryFold === 0 ? 1 : Math.max(0, 1 - angleDiff / (tol.angleDeg * 2.2));
   const sizeScore = Math.max(0, 1 - radiusDelta / (tol.radiusRatio * 1.6));
@@ -287,8 +306,10 @@ export function applyRadialPinch(
     return { x, y };
   }
 
-  if (shape === "diamond" || shape === "square") {
-    const phase = shape === "square" ? theta - Math.PI / 4 : theta;
+  if (shape === "square" || shape === "diamond") {
+    // Unified base quad shape: diamond is simply the square base rotated by 45° (π/4)
+    const rotationOffsetRad = shape === "diamond" ? Math.PI / 4 : 0;
+    const phase = theta - Math.PI / 4 + rotationOffsetRad;
     const corner = Math.pow(Math.abs(Math.cos(2 * phase)), 3);
     const stretch = 1 + 0.3 * corner * w;
     return {
@@ -323,38 +344,37 @@ export function applyRadialPinch(
 }
 
 /**
- * Sample an Open S-Scroll into exactly SPIRAL_STEPS + 1 points (two opposing half-size
- * spirals joined by a smooth S-curve) plus RIM_STEPS points for index-matched morphing.
+ * Sample an Open S-Scroll into exactly SPIRAL_STEPS + 1 points (two opposing tangential
+ * half-spirals joined by a smooth horizontal-tangent cubic S-bridge) plus RIM_STEPS points
+ * for index-matched morphing.
  */
 function generateSScrollPolylines(rOuter: number, turns: number): CoilPolylines {
   const spiral: Vec2[] = [];
   const halfSteps = 72; // left curl: 73 pts, right curl: 73 pts, bridge: 35 pts -> 181 total
   const bridgeSteps = SPIRAL_STEPS - halfSteps * 2;
-  const subR = rOuter * 0.52;
-  const subTurns = Math.max(1.3, turns * 0.42);
-  const cxOffset = rOuter * 0.6;
-  const cyOffset = rOuter * 0.16;
+  const subR = rOuter * 0.46;
+  const subTurns = Math.max(1.25, Math.min(2.4, turns * 0.38));
+  const cxOffset = rOuter * 0.56;
+  const cyOffset = rOuter * 0.14;
+  const exitTheta = -Math.PI / 2; // Top crest of left curl -> exits tangentially right (+1, 0)
 
-  // Left half-spiral (center -> outer join)
+  // Left half-spiral (inner center -> outer top crest p0, clockwise in Y-down canvas coords)
   for (let i = 0; i <= halfSteps; i++) {
     const u = i / halfSteps;
-    const theta = u * subTurns * Math.PI * 2;
+    const theta = exitTheta - (1 - u) * subTurns * Math.PI * 2;
     const r = subR * (0.14 + 0.86 * Math.pow(u, 0.85));
     spiral.push({
-      x: -cxOffset - Math.cos(theta) * r,
-      y: -cyOffset - Math.sin(theta) * r,
+      x: -cxOffset + Math.cos(theta) * r,
+      y: -cyOffset + Math.sin(theta) * r,
     });
   }
 
-  // Smooth cubic S-curve joining left curl outer end to right curl outer end
-  const p0 = spiral[spiral.length - 1];
-  const endTheta = subTurns * Math.PI * 2;
-  const p3 = {
-    x: cxOffset + Math.cos(endTheta) * subR,
-    y: cyOffset + Math.sin(endTheta) * subR,
-  };
-  const p1 = { x: p0.x + rOuter * 0.45, y: p0.y - rOuter * 0.55 };
-  const p2 = { x: p3.x - rOuter * 0.45, y: p3.y + rOuter * 0.55 };
+  // Smooth cubic S-curve joining left curl top crest (p0) to right curl bottom crest (p3)
+  const p0 = { x: -cxOffset, y: -cyOffset - subR };
+  const p3 = { x: cxOffset, y: cyOffset + subR };
+  const handleSpan = cxOffset * 0.95;
+  const p1 = { x: p0.x + handleSpan, y: p0.y };
+  const p2 = { x: p3.x - handleSpan, y: p3.y };
 
   for (let i = 1; i < bridgeSteps; i++) {
     const t = i / bridgeSteps;
@@ -372,14 +392,14 @@ function generateSScrollPolylines(rOuter: number, turns: number): CoilPolylines 
     spiral.push({ x, y });
   }
 
-  // Right half-spiral (outer join -> center)
+  // Right half-spiral (180° point-symmetric: outer bottom crest p3 -> inner center)
   for (let i = halfSteps; i >= 0; i--) {
     const u = i / halfSteps;
-    const theta = u * subTurns * Math.PI * 2;
+    const theta = exitTheta - (1 - u) * subTurns * Math.PI * 2;
     const r = subR * (0.14 + 0.86 * Math.pow(u, 0.85));
     spiral.push({
-      x: cxOffset + Math.cos(theta) * r,
-      y: cyOffset + Math.sin(theta) * r,
+      x: cxOffset - Math.cos(theta) * r,
+      y: cyOffset - Math.sin(theta) * r,
     });
   }
 
@@ -388,12 +408,19 @@ function generateSScrollPolylines(rOuter: number, turns: number): CoilPolylines 
   for (let i = 0; i < RIM_STEPS; i++) {
     const a = (i / RIM_STEPS) * Math.PI * 2;
     rim.push({
-      x: rOuter * 1.18 * Math.cos(a),
-      y: rOuter * 0.65 * Math.sin(a) + rOuter * 0.14 * Math.sin(2 * a),
+      x: rOuter * 1.12 * Math.cos(a),
+      y: rOuter * 0.64 * Math.sin(a) + rOuter * 0.16 * Math.sin(2 * a),
     });
   }
 
   return { spiral, rim, hasRim: false };
+}
+
+/**
+ * Unit-space S-Scroll centerline (radius = 1) for unmistakable blueprint slot rendering on cards.
+ */
+export function sampleSScrollBlueprintCurve(): Vec2[] {
+  return generateSScrollPolylines(1, 3.4).spiral;
 }
 
 /**
@@ -499,8 +526,8 @@ export function sampleShapeContour(shape: ShapeType, segments = RIM_STEPS): Vec2
     for (let i = 0; i < segments; i++) {
       const a = (i / segments) * Math.PI * 2;
       pts.push({
-        x: 1.18 * Math.cos(a),
-        y: 0.65 * Math.sin(a) + 0.14 * Math.sin(2 * a),
+        x: 1.12 * Math.cos(a),
+        y: 0.64 * Math.sin(a) + 0.16 * Math.sin(2 * a),
       });
     }
     return pts;
